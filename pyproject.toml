@@ -1,0 +1,28 @@
+[project]
+name = "cme-spatiotemporal-event-tracking"
+version = "0.1.0"
+description = "Convert CME segmentation masks into exact pixel-edge polygons with holes and metadata"
+readme = "README.md"
+authors = [
+    { name = "shiva-ram-godar", email = "shivagodar44@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26,<3",
+    "scipy>=1.11,<2",
+    "shapely>=2.0,<3",
+    "rasterio>=1.3.10,<2",
+    "Pillow>=10.4,<14",
+    "pydantic>=2.10,<3",
+    "PyYAML>=6.0,<7",
+]
+
+[project.scripts]
+cme-spatiotemporal-event-tracking = "cme_spatiotemporal_event_tracking.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

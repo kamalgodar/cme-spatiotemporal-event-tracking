@@ -1,0 +1,109 @@
+"""Connect the small processing functions and write inspectable results."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from .geometry import clean_mask, threshold_mask, vectorize_mask
+from .mask_io import discover_masks, read_mask
+
+
+def write_json(path, data):
+    """Write portable JSON; NaN/Infinity would indicate an upstream error."""
+    Path(path).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def save_overlay(path, binary, polygons):
+    """Draw a diagnostic mask overlay; JSON retains exact edge coordinates.
+
+    The extra row/column lets boundaries at x=width or y=height remain visible.
+    This overlay is a visual aid, not an additional scientific mask product.
+    """
+    height, width = binary.shape
+    canvas = Image.new("RGB", (width + 1, height + 1), "black")
+    canvas.paste(Image.fromarray(binary.astype(np.uint8) * 255).convert("RGB"), (0, 0))
+    draw = ImageDraw.Draw(canvas)
+    for feature in polygons["features"]:
+        for index, ring in enumerate(feature["geometry"]["coordinates"]):
+            draw.line([tuple(point) for point in ring], fill="red" if index == 0 else "cyan", width=1)
+    canvas.save(path)
+
+
+def process_mask(path, config):
+    """Process one file, mirroring its parent folders below the output directory."""
+    gray, visible, metadata = read_mask(path)
+    binary, threshold = threshold_mask(gray, visible, config["mask"])
+    cleaned = clean_mask(binary, config["cleanup"])
+    polygons = vectorize_mask(cleaned)
+    relative = path.relative_to(config["input_dir"])
+    destination = config["output_dir"] / relative.parent / path.stem
+    destination.mkdir(parents=True, exist_ok=True)
+    features = polygons["features"]
+    metadata.update(
+        relative_source=str(relative), coordinate_system="image_pixel_edges",
+        threshold=threshold, cleanup=config["cleanup"], cadence_minutes=config["cadence_minutes"],
+        foreground_pixels_before=int(binary.sum()), foreground_pixels_after=int(cleaned.sum()),
+        removed_pixels=int((binary & ~cleaned).sum()), filled_pixels=int((~binary & cleaned).sum()),
+        foreground_fraction=float(cleaned.mean()),
+        polygon_count=len(features), hole_count=sum(f["properties"]["hole_count"] for f in features),
+        total_area_pixels_squared=sum(f["properties"]["area_pixels_squared"] for f in features),
+        total_perimeter_pixels=sum(f["properties"]["perimeter_pixels"] for f in features),
+        raster_round_trip_matches=True,
+    )
+    write_json(destination / "polygons.json", polygons)
+    write_json(destination / "metadata.json", metadata)
+    if config["output"]["save_masks"]:
+        for name, mask in [("thresholded_mask", binary), ("cleaned_mask", cleaned)]:
+            Image.fromarray(mask.astype(np.uint8) * 255).save(destination / f"{name}.png")
+            np.save(destination / f"{name}.npy", mask.astype(np.uint8), allow_pickle=False)
+    if config["output"]["save_overlay"]:
+        save_overlay(destination / "boundary_overlay.png", cleaned, polygons)
+    print(f"\n{relative}")
+    print(f"  Format: {metadata['format']}; mode: {metadata['mode']}; "
+          f"resolution (width x height): {metadata['width']} x {metadata['height']}")
+    print(f"  Shape: {metadata['shape']}; channels: {metadata['channels']}; "
+          f"dtype: {metadata['dtype']}; decoded bits/channel: {metadata['decoded_bits_per_channel']}")
+    print(f"  File size: {metadata['file_size_bytes']} bytes; intensity range: "
+          f"{metadata['min_value']} to {metadata['max_value']}; "
+          f"unique values ({metadata['unique_value_count']}): {metadata['unique_values_preview']}")
+    print(f"  Transparent pixels: {metadata['transparent_pixel_count']}; threshold: {threshold}")
+    print(f"  Foreground pixels: {metadata['foreground_pixels_before']} -> {metadata['foreground_pixels_after']}; "
+          f"removed: {metadata['removed_pixels']}; filled: {metadata['filled_pixels']}")
+    print(f"  Polygons: {metadata['polygon_count']}; holes: {metadata['hole_count']}; "
+          f"area: {metadata['total_area_pixels_squared']} px²; "
+          f"perimeter (including holes): {metadata['total_perimeter_pixels']} px")
+    print(f"  Output: {destination}")
+    return {"source": str(relative), "output_dir": str(destination),
+            "polygon_count": metadata["polygon_count"], "hole_count": metadata["hole_count"],
+            "foreground_pixels": metadata["foreground_pixels_after"]}
+
+
+def run_pipeline(config):
+    """Run every discovered mask and keep a summary of successes, skips and errors."""
+    paths, skipped = discover_masks(config)
+    summary = {"input_dir": str(config["input_dir"]), "output_dir": str(config["output_dir"]),
+               "discovered_mask_count": len(paths), "processed": [], "skipped_duplicates": skipped,
+               "errors": [], "settings": {k: v for k, v in config.items() if k not in ("input_dir", "output_dir")}}
+    config["output_dir"].mkdir(parents=True, exist_ok=True)
+    print(f"Found {len(paths)} mask(s); skipped {len(skipped)} alternate representation(s).")
+    for path in paths:
+        try:
+            summary["processed"].append(process_mask(path, config))
+        except Exception as error:
+            # Batch processing should not lose valid cases because one file is
+            # corrupt. Errors stay visible in the terminal and summary, and the
+            # CLI returns a failure exit code even when it continues processing.
+            summary["errors"].append({"source": str(path.relative_to(config["input_dir"])),
+                                      "error": f"{type(error).__name__}: {error}"})
+            print(f"ERROR {path}: {error}")
+            if not config["continue_on_error"]:
+                break
+    if not paths:
+        summary["errors"].append({"source": None, "error": "No matching masks found; check discovery settings"})
+    summary["unprocessed_count"] = len(paths) - len(summary["processed"]) - sum(e["source"] is not None for e in summary["errors"])
+    write_json(config["output_dir"] / "run_summary.json", summary)
+    print(f"\nCompleted: {len(summary['processed'])}; errors: {len(summary['errors'])}. "
+          f"Summary: {config['output_dir'] / 'run_summary.json'}")
+    return summary

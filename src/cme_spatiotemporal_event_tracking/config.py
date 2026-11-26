@@ -1,0 +1,80 @@
+"""Read and validate configuration before processing any data."""
+
+from pathlib import Path
+import math
+
+import yaml
+
+
+DEFAULTS = {
+    "input_dir": "sample_data",
+    "output_dir": "outputs",
+    "discovery": {
+        "mask_directories": ["masked_image", "masked_images"],
+        "filename_patterns": ["*mask*"],
+        "extensions": [".npy", ".png", ".tif", ".tiff", ".bmp", ".jpg", ".jpeg", ".gif", ".webp"],
+    },
+    "mask": {"foreground": "white", "threshold_method": "auto", "threshold_value": 0.5},
+    "cleanup": {"min_component_pixels": 0, "max_hole_pixels": 0, "fill_all_holes": False},
+    "output": {"save_masks": True, "save_overlay": True},
+    "cadence_minutes": 15,
+    "continue_on_error": True,
+}
+
+
+def merge_settings(defaults, supplied, prefix=""):
+    """Merge known keys only, catching typos instead of silently ignoring them."""
+    if not isinstance(supplied, dict):
+        raise ValueError(f"{prefix or 'config'} must be a mapping")
+    unknown = supplied.keys() - defaults.keys()
+    if unknown:
+        raise ValueError(f"Unknown configuration keys in {prefix or 'config'}: {sorted(unknown)}")
+    result = {}
+    for key, default in defaults.items():
+        value = supplied.get(key, default)
+        result[key] = merge_settings(default, value, prefix + key + ".") if isinstance(default, dict) else value
+    return result
+
+
+def load_config(path):
+    """Return ordinary dictionaries with validated values and absolute paths."""
+    path = Path(path).resolve()
+    with path.open(encoding="utf-8") as stream:
+        supplied = yaml.safe_load(stream)
+    config = merge_settings(DEFAULTS, {} if supplied is None else supplied)
+    for key in ("input_dir", "output_dir"):
+        if not isinstance(config[key], str) or not config[key].strip():
+            raise ValueError(f"{key} must be a nonempty path string")
+        config[key] = (path.parent / config[key]).resolve()
+    if not config["input_dir"].is_dir():
+        raise ValueError(f"Input directory does not exist: {config['input_dir']}")
+    # An output ancestor could overwrite input paths. An output subdirectory is
+    # allowed, but discovery explicitly excludes it on every run.
+    if config["input_dir"].is_relative_to(config["output_dir"]):
+        raise ValueError("output_dir must not equal or contain input_dir")
+    for key, values in config["discovery"].items():
+        if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+            raise ValueError(f"discovery.{key} must be a list of nonempty strings")
+    extensions = config["discovery"]["extensions"]
+    if not extensions or any(not ext.startswith(".") for ext in extensions):
+        raise ValueError("discovery.extensions must contain extensions starting with '.'")
+    if len({ext.lower() for ext in extensions}) != len(extensions):
+        raise ValueError("discovery.extensions must not contain duplicates")
+    if config["mask"]["foreground"] not in ("white", "black"):
+        raise ValueError("mask.foreground must be white or black")
+    if config["mask"]["threshold_method"] not in ("auto", "nonzero", "fixed"):
+        raise ValueError("mask.threshold_method must be auto, nonzero or fixed")
+    for key, value in [("threshold_value", config["mask"]["threshold_value"]),
+                       ("cadence_minutes", config["cadence_minutes"])]:
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
+    if config["cadence_minutes"] <= 0:
+        raise ValueError("cadence_minutes must be positive")
+    for key in ("min_component_pixels", "max_hole_pixels"):
+        if type(config["cleanup"][key]) is not int or config["cleanup"][key] < 0:
+            raise ValueError(f"cleanup.{key} must be a nonnegative integer")
+    for key, value in [("fill_all_holes", config["cleanup"]["fill_all_holes"]),
+                       *config["output"].items(), ("continue_on_error", config["continue_on_error"])]:
+        if type(value) is not bool:
+            raise ValueError(f"{key} must be true or false")
+    return config

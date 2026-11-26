@@ -1,0 +1,31 @@
+# Relative paths are resolved against this YAML file, not your shell directory.
+input_dir: data_spacecraft_specific
+output_dir: outputs_of_data_spacecraft_specific
+
+discovery:
+  # Search recursively; case names, radius values and spacecraft are unrestricted.
+  mask_directories: [masked_image, masked_images]
+  # Also find masks outside these directories by filename (case insensitive).
+  filename_patterns: ["*mask*"]
+  # For matching files with the same parent and stem, process the first extension
+  # found in this list. The other representations are recorded as skipped.
+  extensions: [.npy, .png, .tif, .tiff, .bmp, .jpg, .jpeg, .gif, .webp]
+
+mask:
+  foreground: white             # white: brighter values; black: darker values
+  threshold_method: auto        # auto, nonzero, or fixed
+  threshold_value: 0.5          # Used only for fixed; in ORIGINAL intensity units
+  # auto: midpoint for two values, Otsu for more values; see README for constants.
+
+cleanup:
+  min_component_pixels: 0       # Remove foreground components smaller than this
+  max_hole_pixels: 0            # Fill enclosed holes at most this size; 0 preserves
+  fill_all_holes: false         # Overrides max_hole_pixels when true
+
+output:
+  save_masks: true              # Thresholded/cleaned PNG and uint8 (0/1) NPY files
+  save_overlay: true            # Red outer boundaries, cyan hole boundaries
+
+# Context only: cadence does not assign times or imply ordering by radius.
+cadence_minutes: 15
+continue_on_error: true
