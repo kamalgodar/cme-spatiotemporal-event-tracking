@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .geometry import clean_mask, threshold_mask, vectorize_mask
+from .geometry import clean_mask, threshold_mask
 from .mask_io import discover_masks, read_mask
+from .spatial_features import extract_spatial_features
 
 
 def write_json(path, data):
@@ -15,7 +16,7 @@ def write_json(path, data):
     Path(path).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def save_overlay(path, binary, polygons):
+def save_overlay(path, binary, collection):
     """Draw a diagnostic mask overlay; JSON retains exact edge coordinates.
 
     The extra row/column lets boundaries at x=width or y=height remain visible.
@@ -25,9 +26,17 @@ def save_overlay(path, binary, polygons):
     canvas = Image.new("RGB", (width + 1, height + 1), "black")
     canvas.paste(Image.fromarray(binary.astype(np.uint8) * 255).convert("RGB"), (0, 0))
     draw = ImageDraw.Draw(canvas)
-    for feature in polygons["features"]:
-        for index, ring in enumerate(feature["geometry"]["coordinates"]):
-            draw.line([tuple(point) for point in ring], fill="red" if index == 0 else "cyan", width=1)
+    for feature in collection["features"]:
+        geometry = feature["geometry"]
+        if geometry is None:
+            continue
+        if geometry["type"] == "Polygon":
+            for index, ring in enumerate(geometry["coordinates"]):
+                draw.line([tuple(point) for point in ring], fill="red" if index == 0 else "cyan", width=1)
+        elif feature["properties"]["Type"] == "PrincipalAxis" and geometry["type"] == "LineString":
+            draw.line([tuple(point) for point in geometry["coordinates"]], fill=(50, 130, 255), width=1)
+            x, y = feature["properties"]["centroid_xy"]
+            draw.ellipse((x - 1, y - 1, x + 1, y + 1), fill="yellow")
     canvas.save(path)
 
 
@@ -36,11 +45,14 @@ def process_mask(path, config):
     gray, visible, metadata = read_mask(path)
     binary, threshold = threshold_mask(gray, visible, config["mask"])
     cleaned = clean_mask(binary, config["cleanup"])
-    polygons = vectorize_mask(cleaned)
+    collection = extract_spatial_features(cleaned, config["features"])
     relative = path.relative_to(config["input_dir"])
     destination = config["output_dir"] / relative.parent / path.stem
     destination.mkdir(parents=True, exist_ok=True)
-    features = polygons["features"]
+    # Only PolygonFeature entries contribute to area, perimeter and hole totals.
+    # In particular, an axis line must not be counted as another CME polygon.
+    features = [f for f in collection["features"] if f["properties"]["Type"] == "PolygonFeature"]
+    axis = next(f for f in collection["features"] if f["properties"]["Type"] == "PrincipalAxis")
     metadata.update(
         relative_source=str(relative), coordinate_system="image_pixel_edges",
         threshold=threshold, cleanup=config["cleanup"], cadence_minutes=config["cadence_minutes"],
@@ -51,15 +63,18 @@ def process_mask(path, config):
         total_area_pixels_squared=sum(f["properties"]["area_pixels_squared"] for f in features),
         total_perimeter_pixels=sum(f["properties"]["perimeter_pixels"] for f in features),
         raster_round_trip_matches=True,
+        principal_axis_status=axis["properties"]["status"],
     )
-    write_json(destination / "polygons.json", polygons)
+    # Retain the existing filename for downstream users, now with mixed feature
+    # geometries. Consumers must filter by properties.Type or geometry.type.
+    write_json(destination / "polygons.json", collection)
     write_json(destination / "metadata.json", metadata)
     if config["output"]["save_masks"]:
         for name, mask in [("thresholded_mask", binary), ("cleaned_mask", cleaned)]:
             Image.fromarray(mask.astype(np.uint8) * 255).save(destination / f"{name}.png")
             np.save(destination / f"{name}.npy", mask.astype(np.uint8), allow_pickle=False)
     if config["output"]["save_overlay"]:
-        save_overlay(destination / "boundary_overlay.png", cleaned, polygons)
+        save_overlay(destination / "boundary_overlay.png", cleaned, collection)
     print(f"\n{relative}")
     print(f"  Format: {metadata['format']}; mode: {metadata['mode']}; "
           f"resolution (width x height): {metadata['width']} x {metadata['height']}")
@@ -74,10 +89,16 @@ def process_mask(path, config):
     print(f"  Polygons: {metadata['polygon_count']}; holes: {metadata['hole_count']}; "
           f"area: {metadata['total_area_pixels_squared']} px²; "
           f"perimeter (including holes): {metadata['total_perimeter_pixels']} px")
+    print(f"  Principal axis: {axis['properties']['status']}")
+    if axis["geometry"] is not None:
+        print(f"    Orientation: {axis['properties']['orientation_degrees']:.3f} degrees; "
+              f"length: {axis['properties']['length_pixels']:.3f} px; "
+              f"endpoints: {axis['geometry']['coordinates']}")
     print(f"  Output: {destination}")
     return {"source": str(relative), "output_dir": str(destination),
             "polygon_count": metadata["polygon_count"], "hole_count": metadata["hole_count"],
-            "foreground_pixels": metadata["foreground_pixels_after"]}
+            "foreground_pixels": metadata["foreground_pixels_after"],
+            "principal_axis_status": axis["properties"]["status"]}
 
 
 def run_pipeline(config):

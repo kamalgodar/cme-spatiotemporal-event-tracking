@@ -16,6 +16,7 @@ DEFAULTS = {
     },
     "mask": {"foreground": "white", "threshold_method": "auto", "threshold_value": 0.5},
     "cleanup": {"min_component_pixels": 0, "max_hole_pixels": 0, "fill_all_holes": False},
+    "features": {"principal_axis": True, "include_uncomputed": True, "isotropy_relative_tolerance": 1e-9},
     "output": {"save_masks": True, "save_overlay": True},
     "cadence_minutes": 15,
     "continue_on_error": True,
@@ -70,10 +71,15 @@ def load_config(path):
             raise ValueError(f"{key} must be a finite number")
     if config["cadence_minutes"] <= 0:
         raise ValueError("cadence_minutes must be positive")
+    tolerance = config["features"]["isotropy_relative_tolerance"]
+    if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or not 0 <= tolerance < 1:
+        raise ValueError("features.isotropy_relative_tolerance must be finite and in [0, 1)")
     for key in ("min_component_pixels", "max_hole_pixels"):
         if type(config["cleanup"][key]) is not int or config["cleanup"][key] < 0:
             raise ValueError(f"cleanup.{key} must be a nonnegative integer")
     for key, value in [("fill_all_holes", config["cleanup"]["fill_all_holes"]),
+                       ("features.principal_axis", config["features"]["principal_axis"]),
+                       ("features.include_uncomputed", config["features"]["include_uncomputed"]),
                        *config["output"].items(), ("continue_on_error", config["continue_on_error"])]:
         if type(value) is not bool:
             raise ValueError(f"{key} must be true or false")

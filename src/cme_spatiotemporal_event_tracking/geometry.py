@@ -101,7 +101,8 @@ def vectorize_mask(binary):
             part = orient(part, sign=1.0)
             features.append({
                 "type": "Feature",
-                "properties": {"polygon_id": len(features) + 1, "area_pixels_squared": part.area,
+                "properties": {"Type": "PolygonFeature", "polygon_id": len(features) + 1,
+                               "area_pixels_squared": part.area,
                                "perimeter_pixels": part.length, "hole_count": len(part.interiors),
                                "bounds_xyxy": list(part.bounds),
                                "centroid_xy": [part.centroid.x, part.centroid.y]},

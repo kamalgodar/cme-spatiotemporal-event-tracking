@@ -1,8 +1,10 @@
-# CME mask polygon extraction
+# CME mask spatial features: polygons and principal axis
 
-Convert binary CME masks into closed polygon boundaries using a small,
-functional Python pipeline. The default run recursively processes `sample_data`,
-prints input metadata, and mirrors each input's folders under `outputs`.
+Convert binary CME masks into closed polygon boundaries and a PCA principal
+axis using a small, functional Python pipeline. The run recursively processes
+the configured `input_dir`, prints input metadata, and mirrors each input's
+folders under `output_dir`. Built-in path defaults are `sample_data` and
+`outputs`; the checked-in configuration can override them for your dataset.
 Case names, solar-radius values, spacecraft names and directory depth are not
 hard-coded. Both `cme_lat_10_lon_-30_w_45_r_12` and `cme_irregular` work.
 
@@ -34,8 +36,10 @@ The existing `.python-version` selects Python 3.14 for tools that honor it.
 `cme-spatiotemporal-event-tracking --config /absolute/path/to/config.yaml`.
 The dependencies are declared in `pyproject.toml`.
 
-To process the larger supplied dataset, change `input_dir: sample_data` to
-`input_dir: data` in `config.yaml`. Input and output paths are relative to the
+To process the supplied examples, set `input_dir: sample_data` and
+`output_dir: outputs` in `config.yaml`. Use `input_dir: data` or
+`input_dir: data_spacecraft_specific` for the other datasets.
+Input and output paths are relative to the
 configuration file, so an explicit configuration path works from another
 working directory too.
 
@@ -111,6 +115,9 @@ unknown keys and invalid values are rejected.
 | `cleanup.min_component_pixels` | Remove foreground components **smaller than** this size; 0 disables |
 | `cleanup.max_hole_pixels` | Fill enclosed holes **at most** this size; 0 disables |
 | `cleanup.fill_all_holes` | Fill every enclosed hole, overriding the size limit |
+| `features.principal_axis` | Compute one PCA axis from the entire cleaned mask |
+| `features.include_uncomputed` | Include explicit null-geometry `Apex` and `LeadingEdge` entries |
+| `features.isotropy_relative_tolerance` | Treat variances as tied when `lambda1 - lambda2 <= tolerance * lambda1` |
 | `output.save_masks` | Save thresholded and cleaned PNG/NPY files |
 | `output.save_overlay` | Save a colored boundary preview |
 | `cadence_minutes` | Acquisition cadence recorded as context in metadata |
@@ -176,7 +183,8 @@ count, hole count, area and perimeter. Array statistics describe decoded pixels
 storage bit depth. `mode` is null for NPY inputs.
 
 PNG masks contain 0/255; NPY masks contain uint8 0/1. The overlay draws outer
-boundaries in red and holes in cyan over the cleaned mask. Its dimensions are
+boundaries in red and holes in cyan over the cleaned mask, with the PCA axis
+in blue and its centroid in yellow when the axis is defined. Its dimensions are
 `(width + 1, height + 1)` to show the far right/bottom pixel edges.
 
 Repeated runs overwrite generated files at the same paths. They do not purge
@@ -197,7 +205,8 @@ No physical solar-radius calibration is implied.
 
 `polygons.json` is a GeoJSON-shaped FeatureCollection in **image coordinates**,
 not geographic GeoJSON in longitude/latitude. Do not import it as WGS84 data.
-Every feature contains a `Polygon` whose `coordinates` is:
+The existing filename is retained, but its collection now contains mixed
+feature types. Every `PolygonFeature` contains a `Polygon` whose `coordinates` is:
 
 ```text
 [
@@ -233,11 +242,164 @@ from pathlib import Path
 path = Path("outputs/cme_irregular/masked_image/mask_0002/polygons.json")
 collection = json.loads(path.read_text())
 for feature in collection["features"]:
+    if feature["properties"]["Type"] != "PolygonFeature":
+        continue
     exterior = feature["geometry"]["coordinates"][0]
     holes = feature["geometry"]["coordinates"][1:]
     print("Closed exterior:", exterior)
     print("Closed hole rings:", holes)
 ```
+
+## Principal axis computation
+
+`principal_axis.py` implements the five PCA steps on the **cleaned mask**.
+Every foreground pixel has equal weight, holes contribute no samples, and all
+disconnected foreground regions participate in one mask-wide calculation.
+This is area sampling through pixel centers, not PCA of boundary vertices.
+No Sun location is required and no new dependency is needed.
+
+1. Extract foreground coordinates: `p_i = (column_i + 0.5, row_i + 0.5)`.
+2. Compute their centroid: `mu = sum(p_i) / N`.
+3. Compute population covariance:
+   `Sigma = centered.T @ centered / N`, where `centered = points - mu`.
+4. Use `numpy.linalg.eigh(Sigma)` and order eigenvalues as
+   `lambda1 >= lambda2`. The eigenvector of `lambda1` is the major direction.
+5. Project `t_i = (p_i - mu) dot v1` and save the endpoints
+   `mu + min(t_i) * v1` and `mu + max(t_i) * v1` as a `LineString`.
+
+NumPy's [`eigh` documentation](https://numpy.org/doc/stable/reference/generated/numpy.linalg.eigh.html)
+describes its symmetric-matrix decomposition and ascending eigenvalue order.
+The code reverses that order and uses the corresponding major eigenvector.
+Covariance divides by **N**, exactly as above, rather than the sample-covariance
+normalization `N-1`. The reported covariance is that of point samples at pixel
+centers; it does not add within-pixel variance for solid unit squares.
+
+Example direct use after loading and thresholding a mask:
+
+```python
+from cme_spatiotemporal_event_tracking.principal_axis import compute_principal_axis
+
+axis = compute_principal_axis(cleaned_mask)  # 2D bool or numeric 0/1 array
+print(axis["properties"]["status"])
+if axis["geometry"] is not None:
+    start_xy, end_xy = axis["geometry"]["coordinates"]
+    print(start_xy, end_xy)
+```
+
+The function returns ordinary JSON-serializable Python values. Its properties
+include the foreground pixel count, centroid, 2x2 covariance matrix (x/y order),
+eigenvalues `[major, minor]` in pixel², unit major/minor eigenvectors,
+explained-variance fractions, projection minimum/maximum in pixels, axis length
+in pixels and orientation in degrees. The PCA centroid equals the area-weighted
+centroid of all exported polygons; individual polygon centroids can differ.
+
+Orientation is measured from positive x toward positive image y, clockwise on
+the image, in `[0, 180)` degrees: horizontal is 0, downward-right is 45 and
+vertical is 90. Eigenvector sign is fixed to positive x, or positive y when
+exactly vertical, to make endpoint ordering repeatable. It has **no physical
+forward/backward meaning**. PCA does not determine which endpoint is an apex,
+which boundary is leading, or the direction of motion.
+
+The line passes through the centroid and spans the extreme **pixel-center
+projections**. It is not extended to pixel edges or clipped to the CME polygon.
+Its endpoints need not lie on the boundary or on foreground pixels; the line
+can cross holes and empty space between components. The image preview can clip
+coordinates beyond its canvas; JSON retains the computed coordinates. For a
+horizontal run of seven pixel centers, the axis length is six pixels.
+
+Masks without a meaningful unique direction retain an explicit PrincipalAxis
+feature with `geometry: null`:
+
+| `status` | Meaning |
+| --- | --- |
+| `computed` | A unique major axis was computed and stored as a LineString |
+| `empty_mask` | No foreground pixels; centroid and covariance are also null |
+| `insufficient_foreground` | One foreground pixel; centroid is available but variance is zero |
+| `ambiguous_orientation` | Eigenvalues tie within the configured relative tolerance; centroid/covariance/eigenvalues remain available |
+| `disabled` | `features.principal_axis` is false |
+
+A square or another isotropic shape has no unique dominant direction; the code
+does not draw an arbitrary horizontal or vertical line. These statuses are valid
+processing outcomes, not batch errors. Almost equal eigenvalues can also make
+orientation sensitive to small mask changes; inspect the reported variances.
+Cleanup changes the sample points, so removing components or filling holes can
+change covariance, orientation, centroid and endpoints. Set cleanup thresholds
+to zero to compute PCA on the original thresholded foreground.
+
+## Mixed FeatureCollection format
+
+Each entry has `"type": "Feature"`. Its application-specific name is stored
+in **`properties.Type`**, with the capital `T` used consistently. The geometry
+keeps the usual `type` and `coordinates` fields:
+
+| `properties.Type` | Geometry | Scope |
+| --- | --- | --- |
+| `PolygonFeature` | `Polygon` | One per polygon, retaining holes and existing measurements |
+| `PrincipalAxis` | `LineString`, or null if unavailable | One for the complete cleaned mask |
+| `Apex` | null (`not_computed`) | Reserved until an extraction rule is defined |
+| `LeadingEdge` | null (`not_computed`) | Reserved until an extraction rule is defined |
+
+Apex and LeadingEdge are explicit placeholders, not calculated results. Their
+`reason` explains that no extraction method has been specified. Set
+`features.include_uncomputed: false` to omit those two placeholders. A future
+apex method could provide a `Point`, and a leading-edge method could provide a
+line geometry, once their definitions are supplied. Do not infer them from the
+arbitrary sign of a PCA eigenvector.
+
+For illustration, a mask consisting of three horizontal foreground pixels at
+row 0 and columns 0–2 has this structure (properties shortened for readability):
+
+```json
+{
+  "type": "FeatureCollection",
+  "coordinate_system": "image_pixel_edges",
+  "origin": "top-left",
+  "x_direction": "right",
+  "y_direction": "down",
+  "image_width": 3,
+  "image_height": 1,
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {"Type": "PolygonFeature", "polygon_id": 1},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[0, 0], [3, 0], [3, 1], [0, 1], [0, 0]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "Type": "PrincipalAxis",
+        "status": "computed",
+        "centroid_xy": [1.5, 0.5],
+        "eigenvalues": [0.6666666666666666, 0.0],
+        "major_eigenvector_xy": [1.0, 0.0],
+        "length_pixels": 2.0,
+        "orientation_degrees": 0.0
+      },
+      "geometry": {"type": "LineString", "coordinates": [[0.5, 0.5], [2.5, 0.5]]}
+    },
+    {
+      "type": "Feature",
+      "properties": {"Type": "Apex", "status": "not_computed"},
+      "geometry": null
+    },
+    {
+      "type": "Feature",
+      "properties": {"Type": "LeadingEdge", "status": "not_computed"},
+      "geometry": null
+    }
+  ]
+}
+```
+
+Consumers of earlier polygon-only files must now filter by `properties.Type`
+or by a non-null `geometry.type`. Polygon counts, area, perimeter, hole counts
+and raster round-trip verification still use **only the polygon features**.
+Metadata and run summaries additionally report `principal_axis_status`.
+The current run updates `polygons.json`; any older `polygons.geojson` file is
+not updated and should not be used as the result of this pipeline.
 
 ## Code map and validation
 
@@ -249,8 +411,11 @@ for feature in collection["features"]:
 | `src/cme_spatiotemporal_event_tracking/config.py` | Defaults and configuration validation |
 | `src/cme_spatiotemporal_event_tracking/mask_io.py` | Recursive discovery, image loading and metadata |
 | `src/cme_spatiotemporal_event_tracking/geometry.py` | Thresholding, cleanup and polygon extraction |
+| `src/cme_spatiotemporal_event_tracking/principal_axis.py` | Pixel-center PCA, projections and degeneracy handling |
+| `src/cme_spatiotemporal_event_tracking/spatial_features.py` | Assemble polygon, principal-axis and future features |
 | `src/cme_spatiotemporal_event_tracking/pipeline.py` | Processing loop, reporting and output writing |
 | `tests/test_pipeline.py` | Topology, format handling and end-to-end checks |
+| `tests/test_principal_axis.py` | Analytical PCA cases, mixed features, configuration and output integration |
 
 The implementation uses ordinary functions and dictionaries. Processing keeps
 one image in memory at a time; extremely large, highly fragmented masks may
@@ -265,7 +430,10 @@ python -m unittest discover -s tests -v
 Checks cover holes and islands, single pixels, image borders, empty/full masks,
 diagonal connectivity, varied randomized topologies, selective cleaning,
 threshold units, palette and alpha handling, invalid arrays, duplicate discovery,
-folder mirroring and continued processing after a bad input.
+folder mirroring and continued processing after a bad input. PCA checks cover
+analytical population covariance, horizontal/vertical/diagonal orientations,
+projection endpoints, holes, disconnected regions, cleanup, empty/single-pixel/
+isotropic inputs, mixed feature output and polygon-only aggregate measurements.
 
 This project extracts spatial features per frame. The 15-minute cadence is
 recorded as metadata only. It does not infer timestamps, associate events across
