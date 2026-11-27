@@ -2,6 +2,7 @@
 
 from .geometry import vectorize_mask
 from .principal_axis import compute_principal_axis
+from .apex import compute_apex
 
 
 def uncomputed_feature(name, reason, status="not_computed"):
@@ -24,8 +25,8 @@ def extract_spatial_features(binary, settings):
     else:
         axis = uncomputed_feature("PrincipalAxis", "Disabled in configuration.", status="disabled")
     collection["features"].append(axis)
+    collection["features"].append(compute_apex(binary, settings.get("apex")))
     if settings["include_uncomputed"]:
-        for name in ("Apex", "LeadingEdge"):
-            collection["features"].append(uncomputed_feature(
-                name, "An extraction method has not been specified; PCA alone does not identify this feature."))
+        collection["features"].append(uncomputed_feature(
+            "LeadingEdge", "An extraction method has not been specified for the leading edge."))
     return collection

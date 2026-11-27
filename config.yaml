@@ -1,6 +1,6 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
 input_dir: sample_data
-output_dir: output_sample
+output_dir: outputs
 
 discovery:
   # Search recursively; case names, radius values and spacecraft are unrestricted.
@@ -24,12 +24,19 @@ cleanup:
 
 features:
   principal_axis: true          # One PCA axis from all cleaned foreground pixels
-  include_uncomputed: true      # Include null Apex/LeadingEdge entries for future methods
+  include_uncomputed: true      # Include the null LeadingEdge entry for a future method
   isotropy_relative_tolerance: 1.0e-9  # No unique axis if (lambda1-lambda2) <= tolerance*lambda1
+  apex:
+    enabled: true
+    solar_center_xy: null       # null -> [width/2, height/2]; or [x, y] in pixel-edge units
+    min_component_pixels: 5     # Apex only: exclude disconnected regions with fewer pixels
+    fov_margin_pixels: 0.0      # 0 detects contact; >0 also flags proximity to FOV boundaries
+    outer_fov_radius_pixels: null  # Optional circular outer FOV centered on solar_center_xy
+    front_visibility: auto     # auto or not_visible (explicitly suppress an unobservable front)
 
 output:
   save_masks: true              # Thresholded/cleaned PNG and uint8 (0/1) NPY files
-  save_overlay: true            # Red outer boundaries, cyan holes, blue PCA axis/yellow centroid
+  save_overlay: true            # Red exteriors, cyan holes, blue axis/yellow centroid, green apex
 
 # Context only: cadence does not assign times or imply ordering by radius.
 cadence_minutes: 15

@@ -1,7 +1,7 @@
-# CME mask spatial features: polygons and principal axis
+# CME mask spatial features: polygons, principal axis and apex
 
-Convert binary CME masks into closed polygon boundaries and a PCA principal
-axis using a small, functional Python pipeline. The run recursively processes
+Convert binary CME masks into closed polygon boundaries, a PCA principal
+axis and a noise-filtered apex using a small, functional Python pipeline. The run recursively processes
 the configured `input_dir`, prints input metadata, and mirrors each input's
 folders under `output_dir`. Built-in path defaults are `sample_data` and
 `outputs`; the checked-in configuration can override them for your dataset.
@@ -116,8 +116,14 @@ unknown keys and invalid values are rejected.
 | `cleanup.max_hole_pixels` | Fill enclosed holes **at most** this size; 0 disables |
 | `cleanup.fill_all_holes` | Fill every enclosed hole, overriding the size limit |
 | `features.principal_axis` | Compute one PCA axis from the entire cleaned mask |
-| `features.include_uncomputed` | Include explicit null-geometry `Apex` and `LeadingEdge` entries |
+| `features.include_uncomputed` | Include the null-geometry `LeadingEdge` placeholder |
 | `features.isotropy_relative_tolerance` | Treat variances as tied when `lambda1 - lambda2 <= tolerance * lambda1` |
+| `features.apex.enabled` | Compute an apex, or emit a disabled Apex entry |
+| `features.apex.solar_center_xy` | `[x, y]` in pixel-edge units; null uses `[width/2, height/2]` |
+| `features.apex.min_component_pixels` | Exclude smaller foreground components from apex estimation only; default 5 |
+| `features.apex.fov_margin_pixels` | Distance from the FOV boundary at which possible clipping is flagged; default 0 |
+| `features.apex.outer_fov_radius_pixels` | Optional circular outer FOV radius about the solar center, in pixels |
+| `features.apex.front_visibility` | `auto` checks FOV contact; `not_visible` explicitly suppresses apex geometry |
 | `output.save_masks` | Save thresholded and cleaned PNG/NPY files |
 | `output.save_overlay` | Save a colored boundary preview |
 | `cadence_minutes` | Acquisition cadence recorded as context in metadata |
@@ -184,7 +190,8 @@ storage bit depth. `mode` is null for NPY inputs.
 
 PNG masks contain 0/255; NPY masks contain uint8 0/1. The overlay draws outer
 boundaries in red and holes in cyan over the cleaned mask, with the PCA axis
-in blue and its centroid in yellow when the axis is defined. Its dimensions are
+in blue and its centroid in yellow when the axis is defined. A computed apex
+is marked in green; unavailable/clipped candidates are not marked as apices. Its dimensions are
 `(width + 1, height + 1)` to show the far right/bottom pixel edges.
 
 Repeated runs overwrite generated files at the same paths. They do not purge
@@ -326,6 +333,153 @@ Cleanup changes the sample points, so removing components or filling holes can
 change covariance, orientation, centroid and endpoints. Set cleanup thresholds
 to zero to compute PCA on the original thresholded foreground.
 
+## Apex computation and noise handling
+
+`apex.py` computes the exterior-boundary point with maximum Euclidean distance
+from the solar center. It implements the requested **outermost visible point**
+definition; it does not infer an invisible front or choose a PCA endpoint.
+
+The solar center defaults to `(width / 2, height / 2)` in the same pixel-edge
+coordinate system as the polygon. For a 256x256 image that is `(128, 128)`;
+for 23x15 it is `(11.5, 7.5)`. Set `solar_center_xy` explicitly if the Sun is
+off-center. Physical calibration is needed for a distance in solar radii;
+the output distance is in pixels.
+
+The steps are:
+
+1. Start with the globally cleaned binary mask.
+2. Label foreground components with four-neighbor connectivity. Exclude each
+   component containing fewer than `features.apex.min_component_pixels` pixels.
+3. Vectorize the retained mask. Gather vertices of every **exterior** ring;
+   interior hole rings are excluded.
+4. Compute `d² = (x - solar_x)² + (y - solar_y)²` at every exterior vertex and
+   select the maximum. Distance squared is convex along each straight polygon
+   segment, so a segment's maximum is at one of its endpoints. No boundary
+   resampling or interpolation is needed to find the exact polygon maximum.
+5. Check all retained exteriors for possible FOV contact. Export a `Point` only
+   when there is no detected contact and the front is not marked invisible.
+
+Exact maximum-distance ties are resolved by smallest x, then smallest y, and
+their count is reported. The selected point remains on the boundary; tied
+vertices are not averaged. With this definition a broad front can select a
+corner, and a symmetric front can have several equally distant candidates.
+
+Example settings (nested under the existing `features` section):
+
+```yaml
+features:
+  apex:
+    enabled: true
+    solar_center_xy: null
+    min_component_pixels: 5
+    fov_margin_pixels: 0.0
+    outer_fov_radius_pixels: null
+    front_visibility: auto
+```
+
+The default removes components of 1–4 pixels from the apex calculation and
+keeps components of exactly 5 pixels. Set the threshold to 0 to disable this
+filter. All retained components participate, not just the largest one. If
+everything is excluded, the result is unavailable; the algorithm does not fall
+back to a discarded noise pixel. The filter runs before the FOV check so a
+discarded border speck cannot falsely suppress an otherwise supported apex.
+
+This filter is **apex-specific**. The original mask, saved cleaned mask,
+PolygonFeature entries, polygon statistics and PCA remain as defined by the
+global cleanup step. Apex properties report how many components and foreground
+pixels were excluded. To apply the same removal to every feature instead, set
+`cleanup.min_component_pixels` appropriately. That changes the common input
+for polygons, PCA and apex.
+
+Component size is a noise-rejection heuristic, not a physical classifier.
+Larger noise blobs or a protrusion attached to the main CME can still determine
+the maximum. This implementation uses the requested small-disconnected-component
+approach; it does not implement neighboring-boundary support. Adjust thresholds
+for image resolution and real fragment sizes.
+
+### Missing fronts and the field of view
+
+Automatic detection is deliberately conservative. If **any retained component**
+contacts the rectangular image boundary, Apex gets `geometry: null` and status
+`possible_fov_clipping`. In pixel-edge coordinates the image limits are x=0,
+x=width, y=0 and y=height. A positive `fov_margin_pixels` also flags points
+within that distance of the boundary. The check uses every retained exterior,
+not just the maximum-distance point: another clipped region might continue
+farther outside the image.
+
+For a circular coronagraph outer FOV inside a rectangular image, supply
+`outer_fov_radius_pixels`. Contact is detected when an exterior vertex has
+distance `>= radius - margin` from `solar_center_xy`. Rectangular checks still
+apply. The circular radius must be larger than the margin. It represents an
+**outer** visibility limit, not the inner occulting disk.
+
+The mask alone cannot determine whether an edge contact is a clipped nose,
+a side or a tail. The conservative rule can therefore suppress some apices
+whose leading fronts are actually visible. Conversely, lack of contact does
+not prove visibility: internal vignetting, segmentation omissions and unknown
+instrument boundaries cannot reliably be inferred from black mask pixels.
+Use the instrument's known FOV where available, and set:
+
+```yaml
+features:
+  apex:
+    front_visibility: not_visible
+```
+
+when a missing front is known from the observation, including when it does not
+touch the image boundary. This setting applies to the current run; use separate
+configurations for groups with different known visibility or solar centers.
+There is no extrapolation, and the code never substitutes a PCA endpoint for a
+missing apex. A `computed` status means a visible maximum passed the configured
+checks, not that the physical front's completeness has been proven.
+
+| Apex status | Meaning |
+| --- | --- |
+| `computed` | Exported Point is the farthest retained exterior vertex |
+| `possible_fov_clipping` | A retained exterior contacts a configured FOV limit; geometry is null |
+| `front_not_visible` | Observation explicitly marked as missing its front; geometry is null |
+| `empty_mask` | The input to apex extraction has no foreground |
+| `no_supported_components` | All foreground components were excluded by the size rule |
+| `disabled` | Apex computation is disabled in configuration |
+
+These are processing outcomes, not batch errors. For clipped or explicitly
+invisible fronts, `candidate_xy` and `candidate_distance_pixels` preserve the
+farthest **visible candidate** for diagnostics only. `geometry` and
+`distance_pixels` remain null; that candidate must not be treated as a valid
+apex. `fov_check` reports contacted image sides and circular boundary contact.
+
+For example, a mask in a 20x20 image with foreground rows 8–11 and columns 3–7
+has this apex (properties shortened):
+
+```json
+{
+  "type": "Feature",
+  "properties": {
+    "Type": "Apex",
+    "status": "computed",
+    "solar_center_xy": [10.0, 10.0],
+    "distance_pixels": 7.280109889280518,
+    "maximum_distance_tie_count": 2
+  },
+  "geometry": {"type": "Point", "coordinates": [3.0, 8.0]}
+}
+```
+
+Direct use after thresholding/cleanup:
+
+```python
+from cme_spatiotemporal_event_tracking.apex import compute_apex
+
+apex = compute_apex(cleaned_mask, {
+    "solar_center_xy": None,
+    "min_component_pixels": 5,
+})
+if apex["geometry"] is not None:
+    print("Apex:", apex["geometry"]["coordinates"])
+else:
+    print(apex["properties"]["status"], apex["properties"]["reason"])
+```
+
 ## Mixed FeatureCollection format
 
 Each entry has `"type": "Feature"`. Its application-specific name is stored
@@ -336,18 +490,18 @@ keeps the usual `type` and `coordinates` fields:
 | --- | --- | --- |
 | `PolygonFeature` | `Polygon` | One per polygon, retaining holes and existing measurements |
 | `PrincipalAxis` | `LineString`, or null if unavailable | One for the complete cleaned mask |
-| `Apex` | null (`not_computed`) | Reserved until an extraction rule is defined |
+| `Apex` | `Point`, or null if unavailable | Farthest exterior point after the apex-specific component filter and FOV checks |
 | `LeadingEdge` | null (`not_computed`) | Reserved until an extraction rule is defined |
 
-Apex and LeadingEdge are explicit placeholders, not calculated results. Their
-`reason` explains that no extraction method has been specified. Set
-`features.include_uncomputed: false` to omit those two placeholders. A future
-apex method could provide a `Point`, and a leading-edge method could provide a
-line geometry, once their definitions are supplied. Do not infer them from the
-arbitrary sign of a PCA eigenvector.
+LeadingEdge remains an explicit placeholder; its `reason` explains that no
+extraction method has been specified. Set `features.include_uncomputed: false`
+to omit this placeholder. PrincipalAxis and Apex entries remain present with
+explicit statuses even when disabled or unavailable. A future leading-edge
+method can provide line geometry once its definition is supplied.
 
 For illustration, a mask consisting of three horizontal foreground pixels at
-row 0 and columns 0–2 has this structure (properties shortened for readability):
+row 0 and columns 0–2 has this structure (properties shortened for readability).
+Its three-pixel component is smaller than the default apex minimum of five:
 
 ```json
 {
@@ -382,7 +536,7 @@ row 0 and columns 0–2 has this structure (properties shortened for readability
     },
     {
       "type": "Feature",
-      "properties": {"Type": "Apex", "status": "not_computed"},
+      "properties": {"Type": "Apex", "status": "no_supported_components"},
       "geometry": null
     },
     {
@@ -397,7 +551,7 @@ row 0 and columns 0–2 has this structure (properties shortened for readability
 Consumers of earlier polygon-only files must now filter by `properties.Type`
 or by a non-null `geometry.type`. Polygon counts, area, perimeter, hole counts
 and raster round-trip verification still use **only the polygon features**.
-Metadata and run summaries additionally report `principal_axis_status`.
+Metadata and run summaries additionally report `principal_axis_status` and `apex_status`.
 The current run updates `polygons.json`; any older `polygons.geojson` file is
 not updated and should not be used as the result of this pipeline.
 
@@ -412,10 +566,12 @@ not updated and should not be used as the result of this pipeline.
 | `src/cme_spatiotemporal_event_tracking/mask_io.py` | Recursive discovery, image loading and metadata |
 | `src/cme_spatiotemporal_event_tracking/geometry.py` | Thresholding, cleanup and polygon extraction |
 | `src/cme_spatiotemporal_event_tracking/principal_axis.py` | Pixel-center PCA, projections and degeneracy handling |
-| `src/cme_spatiotemporal_event_tracking/spatial_features.py` | Assemble polygon, principal-axis and future features |
+| `src/cme_spatiotemporal_event_tracking/apex.py` | Exterior-boundary apex, component filtering, solar center and FOV checks |
+| `src/cme_spatiotemporal_event_tracking/spatial_features.py` | Assemble polygon, principal-axis, apex and future features |
 | `src/cme_spatiotemporal_event_tracking/pipeline.py` | Processing loop, reporting and output writing |
 | `tests/test_pipeline.py` | Topology, format handling and end-to-end checks |
 | `tests/test_principal_axis.py` | Analytical PCA cases, mixed features, configuration and output integration |
+| `tests/test_apex.py` | Apex maxima, ties, noise, FOV contact, unavailable fronts and output integration |
 
 The implementation uses ordinary functions and dictionaries. Processing keeps
 one image in memory at a time; extremely large, highly fragmented masks may
@@ -434,6 +590,9 @@ folder mirroring and continued processing after a bad input. PCA checks cover
 analytical population covariance, horizontal/vertical/diagonal orientations,
 projection endpoints, holes, disconnected regions, cleanup, empty/single-pixel/
 isotropic inputs, mixed feature output and polygon-only aggregate measurements.
+Apex checks cover exact exterior maxima, custom solar centers, small-component
+rejection, discarded border noise, all four image edges, optional circular FOV,
+explicit missing-front status, unchanged polygon statistics and green previews.
 
 This project extracts spatial features per frame. The 15-minute cadence is
 recorded as metadata only. It does not infer timestamps, associate events across
