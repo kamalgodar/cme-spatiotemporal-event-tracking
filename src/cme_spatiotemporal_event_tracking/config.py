@@ -6,6 +6,7 @@ import math
 import yaml
 
 from .apex import APEX_DEFAULTS, validate_apex_settings
+from .leading_edge import LEADING_EDGE_DEFAULTS, validate_leading_edge_settings
 
 DEFAULTS = {
     "input_dir": "sample_data",
@@ -18,7 +19,7 @@ DEFAULTS = {
     "mask": {"foreground": "white", "threshold_method": "auto", "threshold_value": 0.5},
     "cleanup": {"min_component_pixels": 0, "max_hole_pixels": 0, "fill_all_holes": False},
     "features": {"principal_axis": True, "include_uncomputed": True, "isotropy_relative_tolerance": 1e-9,
-                 "apex": APEX_DEFAULTS},
+                 "apex": APEX_DEFAULTS, "leading_edge": LEADING_EDGE_DEFAULTS},
     "output": {"save_masks": True, "save_overlay": True},
     "cadence_minutes": 15,
     "continue_on_error": True,
@@ -74,6 +75,7 @@ def load_config(path):
     if config["cadence_minutes"] <= 0:
         raise ValueError("cadence_minutes must be positive")
     validate_apex_settings(config["features"]["apex"])
+    validate_leading_edge_settings(config["features"]["leading_edge"])
     tolerance = config["features"]["isotropy_relative_tolerance"]
     if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or not 0 <= tolerance < 1:
         raise ValueError("features.isotropy_relative_tolerance must be finite and in [0, 1)")

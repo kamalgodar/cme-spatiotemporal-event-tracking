@@ -1,6 +1,6 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
-input_dir: sample_data
-output_dir: outputs
+input_dir: data
+output_dir: outputs_of_data
 
 discovery:
   # Search recursively; case names, radius values and spacecraft are unrestricted.
@@ -24,7 +24,7 @@ cleanup:
 
 features:
   principal_axis: true          # One PCA axis from all cleaned foreground pixels
-  include_uncomputed: true      # Include the null LeadingEdge entry for a future method
+  include_uncomputed: true      # Legacy setting, accepted for compatibility; no longer needed
   isotropy_relative_tolerance: 1.0e-9  # No unique axis if (lambda1-lambda2) <= tolerance*lambda1
   apex:
     enabled: true
@@ -33,10 +33,18 @@ features:
     fov_margin_pixels: 0.0      # 0 detects contact; >0 also flags proximity to FOV boundaries
     outer_fov_radius_pixels: null  # Optional circular outer FOV centered on solar_center_xy
     front_visibility: auto     # auto or not_visible (explicitly suppress an unobservable front)
+  leading_edge:
+    enabled: true
+    angular_step_degrees: 1.0   # Regular rays plus polygon-vertex directions; allowed 0.1–90
+    min_polygon_area_pixels: 5.0  # Exclude smaller polygon parts from the radial envelope
+    join_tolerance_pixels: 1.0  # Allow one-pixel staircase gaps between samples; 0 is strict
+    max_point_gap_pixels: null  # Optional extra split if successive front points are too far apart
+    # Uses apex.solar_center_xy, fov_margin_pixels, outer_fov_radius_pixels,
+    # and front_visibility, even when apex.enabled is false.
 
 output:
   save_masks: true              # Thresholded/cleaned PNG and uint8 (0/1) NPY files
-  save_overlay: true            # Red exteriors, cyan holes, blue axis/yellow centroid, green apex
+  save_overlay: true            # Red exteriors, cyan holes, blue axis/yellow centroid, orange front, green apex
 
 # Context only: cadence does not assign times or imply ordering by radius.
 cadence_minutes: 15

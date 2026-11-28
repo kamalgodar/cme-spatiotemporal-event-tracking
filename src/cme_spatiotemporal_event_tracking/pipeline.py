@@ -26,7 +26,9 @@ def save_overlay(path, binary, collection):
     canvas = Image.new("RGB", (width + 1, height + 1), "black")
     canvas.paste(Image.fromarray(binary.astype(np.uint8) * 255).convert("RGB"), (0, 0))
     draw = ImageDraw.Draw(canvas)
-    for feature in collection["features"]:
+    # Draw the apex last so the front line cannot hide its point marker.
+    ordered = sorted(collection["features"], key=lambda f: f["properties"]["Type"] == "Apex")
+    for feature in ordered:
         geometry = feature["geometry"]
         if geometry is None:
             continue
@@ -40,6 +42,10 @@ def save_overlay(path, binary, collection):
         elif feature["properties"]["Type"] == "Apex" and geometry["type"] == "Point":
             x, y = geometry["coordinates"]
             draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(0, 200, 80))
+        elif feature["properties"]["Type"] == "LeadingEdge" and geometry["type"] in ("LineString", "MultiLineString"):
+            lines = [geometry["coordinates"]] if geometry["type"] == "LineString" else geometry["coordinates"]
+            for line in lines:
+                draw.line([tuple(point) for point in line], fill=(255, 165, 0), width=1)
     canvas.save(path)
 
 
@@ -57,6 +63,7 @@ def process_mask(path, config):
     features = [f for f in collection["features"] if f["properties"]["Type"] == "PolygonFeature"]
     axis = next(f for f in collection["features"] if f["properties"]["Type"] == "PrincipalAxis")
     apex = next(f for f in collection["features"] if f["properties"]["Type"] == "Apex")
+    leading_edge = next(f for f in collection["features"] if f["properties"]["Type"] == "LeadingEdge")
     metadata.update(
         relative_source=str(relative), coordinate_system="image_pixel_edges",
         threshold=threshold, cleanup=config["cleanup"], cadence_minutes=config["cadence_minutes"],
@@ -69,6 +76,7 @@ def process_mask(path, config):
         raster_round_trip_matches=True,
         principal_axis_status=axis["properties"]["status"],
         apex_status=apex["properties"]["status"],
+        leading_edge_status=leading_edge["properties"]["status"],
     )
     # Retain the existing filename for downstream users, now with mixed feature
     # geometries. Consumers must filter by properties.Type or geometry.type.
@@ -105,12 +113,20 @@ def process_mask(path, config):
               f"solar-center distance: {apex['properties']['distance_pixels']:.3f} px")
     else:
         print(f"    {apex['properties']['reason']}")
+    print(f"  Leading edge: {leading_edge['properties']['status']}")
+    if leading_edge["geometry"] is not None:
+        print(f"    Segments: {leading_edge['properties']['segment_count']}; "
+              f"points: {leading_edge['properties']['point_count']}; "
+              f"length: {leading_edge['properties']['length_pixels']:.3f} px")
+    else:
+        print(f"    {leading_edge['properties']['reason']}")
     print(f"  Output: {destination}")
     return {"source": str(relative), "output_dir": str(destination),
             "polygon_count": metadata["polygon_count"], "hole_count": metadata["hole_count"],
             "foreground_pixels": metadata["foreground_pixels_after"],
             "principal_axis_status": axis["properties"]["status"],
-            "apex_status": apex["properties"]["status"]}
+            "apex_status": apex["properties"]["status"],
+            "leading_edge_status": leading_edge["properties"]["status"]}
 
 
 def run_pipeline(config):

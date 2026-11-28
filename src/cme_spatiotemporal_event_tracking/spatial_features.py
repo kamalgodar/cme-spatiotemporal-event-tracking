@@ -3,6 +3,7 @@
 from .geometry import vectorize_mask
 from .principal_axis import compute_principal_axis
 from .apex import compute_apex
+from .leading_edge import compute_leading_edge
 
 
 def uncomputed_feature(name, reason, status="not_computed"):
@@ -26,7 +27,8 @@ def extract_spatial_features(binary, settings):
         axis = uncomputed_feature("PrincipalAxis", "Disabled in configuration.", status="disabled")
     collection["features"].append(axis)
     collection["features"].append(compute_apex(binary, settings.get("apex")))
-    if settings["include_uncomputed"]:
-        collection["features"].append(uncomputed_feature(
-            "LeadingEdge", "An extraction method has not been specified for the leading edge."))
+    # Reuse PolygonFeature geometries; the ray caster ignores other feature types.
+    # The legacy include_uncomputed setting no longer controls any placeholder.
+    collection["features"].append(compute_leading_edge(
+        collection, settings.get("leading_edge"), settings.get("apex")))
     return collection

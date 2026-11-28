@@ -1,7 +1,8 @@
-# CME mask spatial features: polygons, principal axis and apex
+# CME mask spatial features: polygons, principal axis, apex and leading edge
 
 Convert binary CME masks into closed polygon boundaries, a PCA principal
-axis and a noise-filtered apex using a small, functional Python pipeline. The run recursively processes
+axis, a noise-filtered apex and a radial leading edge using a small, functional
+Python pipeline. The run recursively processes
 the configured `input_dir`, prints input metadata, and mirrors each input's
 folders under `output_dir`. Built-in path defaults are `sample_data` and
 `outputs`; the checked-in configuration can override them for your dataset.
@@ -116,7 +117,7 @@ unknown keys and invalid values are rejected.
 | `cleanup.max_hole_pixels` | Fill enclosed holes **at most** this size; 0 disables |
 | `cleanup.fill_all_holes` | Fill every enclosed hole, overriding the size limit |
 | `features.principal_axis` | Compute one PCA axis from the entire cleaned mask |
-| `features.include_uncomputed` | Include the null-geometry `LeadingEdge` placeholder |
+| `features.include_uncomputed` | Legacy compatibility option; no effect now that all four feature types are implemented |
 | `features.isotropy_relative_tolerance` | Treat variances as tied when `lambda1 - lambda2 <= tolerance * lambda1` |
 | `features.apex.enabled` | Compute an apex, or emit a disabled Apex entry |
 | `features.apex.solar_center_xy` | `[x, y]` in pixel-edge units; null uses `[width/2, height/2]` |
@@ -124,6 +125,11 @@ unknown keys and invalid values are rejected.
 | `features.apex.fov_margin_pixels` | Distance from the FOV boundary at which possible clipping is flagged; default 0 |
 | `features.apex.outer_fov_radius_pixels` | Optional circular outer FOV radius about the solar center, in pixels |
 | `features.apex.front_visibility` | `auto` checks FOV contact; `not_visible` explicitly suppresses apex geometry |
+| `features.leading_edge.enabled` | Compute the radial leading edge, or emit a disabled entry |
+| `features.leading_edge.angular_step_degrees` | Regular ray spacing in degrees, 0.1–90; exterior-vertex directions are also sampled |
+| `features.leading_edge.min_polygon_area_pixels` | Exclude polygon parts with smaller net area from leading-edge estimation; default 5 pixel² |
+| `features.leading_edge.join_tolerance_pixels` | Allowed distance outside a polygon for joining samples across raster stair steps; default 1 pixel, 0 for strict coverage |
+| `features.leading_edge.max_point_gap_pixels` | Optional maximum distance between connected samples; null disables this extra limit |
 | `output.save_masks` | Save thresholded and cleaned PNG/NPY files |
 | `output.save_overlay` | Save a colored boundary preview |
 | `cadence_minutes` | Acquisition cadence recorded as context in metadata |
@@ -190,8 +196,9 @@ storage bit depth. `mode` is null for NPY inputs.
 
 PNG masks contain 0/255; NPY masks contain uint8 0/1. The overlay draws outer
 boundaries in red and holes in cyan over the cleaned mask, with the PCA axis
-in blue and its centroid in yellow when the axis is defined. A computed apex
-is marked in green; unavailable/clipped candidates are not marked as apices. Its dimensions are
+in blue and its centroid in yellow when the axis is defined. The computed
+leading edge is orange and the apex is green. Unavailable/clipped fronts and
+apex candidates are not drawn as valid features. Its dimensions are
 `(width + 1, height + 1)` to show the far right/bottom pixel edges.
 
 Repeated runs overwrite generated files at the same paths. They do not purge
@@ -480,6 +487,153 @@ else:
     print(apex["properties"]["status"], apex["properties"]["reason"])
 ```
 
+## Leading edge by radial ray casting
+
+`leading_edge.py` reuses the existing `PolygonFeature` geometries from the
+FeatureCollection. It does not read the image again, re-segment the mask or
+re-vectorize polygons. The leading edge is the radial envelope seen from the
+Sun: for each sampled direction, select the farthest intersection with any
+retained polygon.
+
+For solar center `S = (solar_x, solar_y)`, vertex directions are calculated as:
+
+```text
+theta = atan2(y - solar_y, x - solar_x)
+r_front(theta) = max { r >= 0 : S + r * (cos(theta), sin(theta)) is in the CME }
+x_front = solar_x + r_front(theta) * cos(theta)
+y_front = solar_y + r_front(theta) * sin(theta)
+```
+
+The implementation casts a regular angular grid over 360 degrees and also casts
+through the exterior polygon vertices. The extra vertex directions retain
+corners and thin angular spans that a coarse regular grid might miss. Rays
+that only touch the Sun at radius zero do not define a front.
+
+Each ray is intersected analytically with all exterior segments. The function
+solves `S + r*d = A + u*(B-A)`, accepting forward intersections (`r >= 0`)
+within the segment (`0 <= u <= 1`). Collinear segments and vertex tangencies
+are handled explicitly. The greatest accepted r wins, even if nearer regions
+or holes occur on the same ray. A hole boundary cannot be farther than its
+enclosing exterior, so holes do not need separate ray intersections. Holes
+remain in the geometries used to check connections between samples.
+
+**Shared observation settings:** the leading edge uses
+`features.apex.solar_center_xy`, `fov_margin_pixels`,
+`outer_fov_radius_pixels` and `front_visibility`. This keeps apex and leading
+edge in the same solar reference frame. Those settings still apply when
+`features.apex.enabled` is false; the feature enable flags are independent.
+
+```yaml
+features:
+  apex:
+    solar_center_xy: null       # Or calibrated [x, y]; null uses the image center
+    fov_margin_pixels: 0.0
+    outer_fov_radius_pixels: null
+    front_visibility: auto
+  leading_edge:
+    enabled: true
+    angular_step_degrees: 1.0
+    min_polygon_area_pixels: 5.0
+    join_tolerance_pixels: 1.0
+    max_point_gap_pixels: null
+```
+
+The area filter is specific to this feature and runs before the FOV check.
+It excludes polygon parts with net area smaller than the threshold; exactly
+equal areas are kept. Set it to 0 to use all polygon parts. This can remove
+isolated specks that would otherwise determine the radial maximum. It does not
+remove attached protrusions or classify larger noise blobs. Unlike the apex's
+raster component filter, it filters already-computed polygon parts; a component
+split during polygon validity repair may therefore be treated differently.
+Use global cleanup when every feature should use the same cleaned foreground.
+
+### Connecting radial samples
+
+Samples are ordered by angle. Increasing angles run clockwise on the image
+because image y increases downward. A front crossing the 0/360-degree seam
+is joined into one run; its stored angles are unwrapped and may exceed 360.
+The result is a `LineString` for one continuous run or a `MultiLineString`
+for separated runs. Every constituent line has at least two distinct points.
+
+Connections stop at a missed ray, between different polygon parts, or when
+`max_point_gap_pixels` is exceeded. Within one polygon, a connector must be
+covered by the polygon expanded by `join_tolerance_pixels`. This uses
+[Shapely's coverage predicate](https://shapely.readthedocs.io/en/stable/reference/shapely.covers.html).
+A numerical tolerance of 1e-8 pixels is also used for boundary roundoff.
+
+The default one-pixel join tolerance accommodates small staircase gaps in a
+raster-derived boundary. **It affects connecting segments only:** sampled points
+still lie at the farthest ray intersections. It neither moves the samples nor
+changes any mask, polygon, PCA or apex. Connecting segments may pass up to one
+pixel outside the polygon, including into a narrow indentation or hole. Set
+`join_tolerance_pixels: 0` for strict foreground coverage; this often fragments
+a stair-stepped front into several short lines. Larger gaps still split the
+front, and separate polygon parts are never joined even with a large tolerance.
+The optional point-gap limit can reject long interpolation segments as well.
+
+A partial angular arc is not closed across its missing directions. If all
+directions have a connected envelope, such as a CME ring around the Sun,
+the result is a closed LineString with its first coordinate repeated at the end.
+Isolated samples that cannot form a line are discarded and counted.
+
+The output is an angularly sampled polyline, not a fitted smooth physical front.
+Step size and join settings affect its point count, fragmentation and length.
+The radial envelope can include visible flanks as well as the nose; there is
+no additional angular-sector or curvature rule selecting only the curved nose.
+Near a radial discontinuity, finite sampling can leave a small endpoint gap.
+Reduce the step size to resolve those transitions more closely.
+
+### Field-of-view and unavailable leading edges
+
+The same conservative policy as apex extraction applies: if any retained
+exterior contacts the rectangular image FOV, or the configured circular outer
+FOV (including its margin), the entire LeadingEdge geometry is null with
+`possible_fov_clipping`. This prevents a clipped boundary of the visible middle
+section from being exported as the complete CME front. No front is extrapolated
+and no partial front is labeled complete.
+
+Set `features.apex.front_visibility: not_visible` when the missing front is known
+from the observation even without image-edge contact. Both radial features then
+report `front_not_visible`. Boundary contact may actually be a tail or flank;
+the conservative policy can suppress a front that is visible. Conversely,
+absence of detected contact does not prove front visibility when instrument
+limits or segmentation omissions are unknown.
+
+| LeadingEdge status | Meaning |
+| --- | --- |
+| `computed` | A LineString or MultiLineString radial envelope is available |
+| `possible_fov_clipping` | A retained polygon contacts the configured FOV; geometry is null |
+| `front_not_visible` | Observation explicitly marked as missing its front |
+| `empty_mask` | No nonempty polygon geometries were supplied |
+| `no_supported_polygons` | All polygon parts were excluded by the area threshold |
+| `insufficient_samples` | No connected run of at least two distinct front samples remains |
+| `disabled` | Leading-edge computation is disabled |
+
+These statuses are valid processing outcomes, not batch failures. LeadingEdge
+properties report sampling/filter settings, solar center, FOV assessment,
+retained/excluded polygon counts, ray and hit counts, segment and point counts,
+discarded isolated samples, closure and total polyline length in pixels.
+`segments_polar` contains one pair of `angles_degrees` and `radii_pixels` arrays
+per output line, aligned with that line's Cartesian coordinates. Length is the
+sum of all output line lengths; it does not change the polygon perimeter metric.
+
+Direct use with the intermediate collection shown by the pipeline:
+
+```python
+from cme_spatiotemporal_event_tracking.leading_edge import compute_leading_edge
+
+leading_edge = compute_leading_edge(
+    collection,
+    settings={"angular_step_degrees": 1.0, "join_tolerance_pixels": 1.0},
+    observation_settings={"solar_center_xy": None},
+)
+collection["features"].append(leading_edge)
+```
+
+The normal pipeline already performs this append once; do not append again
+when consuming its completed output. The function ignores existing Point and
+LineString features, so only the polygon geometries contribute ray intersections.
+
 ## Mixed FeatureCollection format
 
 Each entry has `"type": "Feature"`. Its application-specific name is stored
@@ -491,17 +645,17 @@ keeps the usual `type` and `coordinates` fields:
 | `PolygonFeature` | `Polygon` | One per polygon, retaining holes and existing measurements |
 | `PrincipalAxis` | `LineString`, or null if unavailable | One for the complete cleaned mask |
 | `Apex` | `Point`, or null if unavailable | Farthest exterior point after the apex-specific component filter and FOV checks |
-| `LeadingEdge` | null (`not_computed`) | Reserved until an extraction rule is defined |
+| `LeadingEdge` | `LineString`, `MultiLineString`, or null if unavailable | Farthest radial intersections of retained polygon parts |
 
-LeadingEdge remains an explicit placeholder; its `reason` explains that no
-extraction method has been specified. Set `features.include_uncomputed: false`
-to omit this placeholder. PrincipalAxis and Apex entries remain present with
-explicit statuses even when disabled or unavailable. A future leading-edge
-method can provide line geometry once its definition is supplied.
+All four feature types are now implemented. PrincipalAxis, Apex and LeadingEdge
+entries remain present with explicit statuses when disabled or unavailable.
+The legacy `features.include_uncomputed` option remains accepted for old
+configurations but no longer affects output: no placeholders remain.
 
 For illustration, a mask consisting of three horizontal foreground pixels at
 row 0 and columns 0–2 has this structure (properties shortened for readability).
-Its three-pixel component is smaller than the default apex minimum of five:
+Its three-pixel component is smaller than the default apex minimum and
+leading-edge polygon-area minimum of five:
 
 ```json
 {
@@ -541,7 +695,7 @@ Its three-pixel component is smaller than the default apex minimum of five:
     },
     {
       "type": "Feature",
-      "properties": {"Type": "LeadingEdge", "status": "not_computed"},
+      "properties": {"Type": "LeadingEdge", "status": "no_supported_polygons"},
       "geometry": null
     }
   ]
@@ -551,7 +705,8 @@ Its three-pixel component is smaller than the default apex minimum of five:
 Consumers of earlier polygon-only files must now filter by `properties.Type`
 or by a non-null `geometry.type`. Polygon counts, area, perimeter, hole counts
 and raster round-trip verification still use **only the polygon features**.
-Metadata and run summaries additionally report `principal_axis_status` and `apex_status`.
+Metadata and run summaries additionally report `principal_axis_status`,
+`apex_status` and `leading_edge_status`.
 The current run updates `polygons.json`; any older `polygons.geojson` file is
 not updated and should not be used as the result of this pipeline.
 
@@ -567,11 +722,13 @@ not updated and should not be used as the result of this pipeline.
 | `src/cme_spatiotemporal_event_tracking/geometry.py` | Thresholding, cleanup and polygon extraction |
 | `src/cme_spatiotemporal_event_tracking/principal_axis.py` | Pixel-center PCA, projections and degeneracy handling |
 | `src/cme_spatiotemporal_event_tracking/apex.py` | Exterior-boundary apex, component filtering, solar center and FOV checks |
-| `src/cme_spatiotemporal_event_tracking/spatial_features.py` | Assemble polygon, principal-axis, apex and future features |
+| `src/cme_spatiotemporal_event_tracking/leading_edge.py` | Polygon ray casting, radial envelope, line connections and FOV handling |
+| `src/cme_spatiotemporal_event_tracking/spatial_features.py` | Assemble polygon, principal-axis, apex and leading-edge features |
 | `src/cme_spatiotemporal_event_tracking/pipeline.py` | Processing loop, reporting and output writing |
 | `tests/test_pipeline.py` | Topology, format handling and end-to-end checks |
 | `tests/test_principal_axis.py` | Analytical PCA cases, mixed features, configuration and output integration |
 | `tests/test_apex.py` | Apex maxima, ties, noise, FOV contact, unavailable fronts and output integration |
+| `tests/test_leading_edge.py` | Ray intersections, holes, angular seams, gaps, clipping and saved line features |
 
 The implementation uses ordinary functions and dictionaries. Processing keeps
 one image in memory at a time; extremely large, highly fragmented masks may
@@ -593,6 +750,10 @@ isotropic inputs, mixed feature output and polygon-only aggregate measurements.
 Apex checks cover exact exterior maxima, custom solar centers, small-component
 rejection, discarded border noise, all four image edges, optional circular FOV,
 explicit missing-front status, unchanged polygon statistics and green previews.
+Leading-edge checks cover independent intersection comparisons, holes,
+collinear/tangent rays, angular wraparound, full-circle fronts, disconnected
+sectors, radial jumps, narrow features, join tolerance, filtering, FOV statuses
+and saved Cartesian/polar coordinates and orange previews.
 
 This project extracts spatial features per frame. The 15-minute cadence is
 recorded as metadata only. It does not infer timestamps, associate events across
