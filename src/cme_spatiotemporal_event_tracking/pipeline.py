@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 from .geometry import clean_mask, threshold_mask
 from .mask_io import discover_masks, read_mask
 from .helpers.pa_processing import process_polygon_file
+from .helpers.height_time_io import discover_height_tables, read_height_observation, write_height_time_tables
+from .height_time import assemble_profiles
 from .spatial_features import extract_spatial_features
 
 
@@ -188,10 +190,71 @@ def run_stage_two(config, polygon_paths=None):
           f"Summary: {root / 'stage2_run_summary.json'}")
     return summary
 
+def run_stage_three(config, csv_paths=None):
+    """Aggregate saved Stage-2 measurements using original observation metadata.
+
+    All-stages runs pass only current Stage-2 successes. Standalone Stage 3
+    uses the latest Stage-2 summary, falling back to recursive CSV discovery.
+    Keep inputs scoped to one event or supply identification.event_id.
+    Invalid/missing timestamps are errors, never inferred from radius or cadence.
+    """
+    root = config["output_dir"]
+    if not root.is_dir():
+        raise ValueError(f"Stage-2 output directory does not exist: {root}")
+    if csv_paths is None:
+        paths, discovery_source = discover_height_tables(root)
+    else:
+        paths, discovery_source = sorted(map(Path, csv_paths)), "current_stage2_successes"
+    summary = {"stage": 3, "input_dir": str(config["input_dir"]), "output_dir": str(root),
+               "settings": config["stage3"], "discovered_csv_count": len(paths), "discovery_source": discovery_source,
+               "processed": [], "errors": [], "outputs": []}
+    observations, tables, seen = [], [], set()
+    for path in paths:
+        try:
+            observation, table = read_height_observation(path, config)
+            key = (observation["series_id"], observation["observation_time_utc"])
+            if key in seen:
+                raise ValueError("Duplicate observation time in this spacecraft/instrument/event; separate events with event_id")
+            seen.add(key)
+            observations.append(observation)
+            tables.append(table)
+            summary["processed"].append(observation)
+        except Exception as error:
+            summary["errors"].append({"source": str(path), "error": f"{type(error).__name__}: {error}"})
+            print(f"Stage 3 ERROR {path}: {error}")
+            if not config["continue_on_error"]:
+                break
+    if not paths:
+        summary["errors"].append({"source": None, "error": "No Stage-2 pa_heights_cme.csv files found"})
+    if observations:
+        try:
+            inventory, all_pas, five_pas = assemble_profiles(observations, tables)
+            summary["series_count"] = int(inventory["series_id"].nunique())
+            summary["all_pa_sample_count"] = len(all_pas)
+            summary["five_degree_sample_count"] = len(five_pas)
+            summary["fov_limited_sample_count"] = int(all_pas["endpoint_on_fov_boundary"].sum())
+            summary["outputs"] = write_height_time_tables(root, inventory, all_pas, five_pas)
+            if config["stage3"]["save_plots"]:
+                from .helpers.height_time_plotting import plot_height_time
+                for name, table, five in [("height_time_all_pas.png", all_pas, False),
+                                          ("height_time_5deg_pas.png", five_pas, True)]:
+                    plot_height_time(table, inventory, root / name, config["stage3"], five_degrees=five)
+                    summary["outputs"].append(name)
+        except Exception as error:
+            summary["errors"].append({"source": None, "error": f"{type(error).__name__}: {error}"})
+            print(f"Stage 3 ERROR: {error}")
+    summary["unprocessed_count"] = len(paths) - len(observations) - sum(e["source"] is not None for e in summary["errors"])
+    summary["status"] = "complete" if not summary["errors"] else "partial" if summary["outputs"] else "failed"
+    write_json(root / "stage3_run_summary.json", summary)
+    print(f"Stage 3 {summary['status']}: {len(observations)} observations; {len(summary['errors'])} errors. "
+          f"Summary: {root / 'stage3_run_summary.json'}")
+    return summary
+
+
 def run_stages(config):
-    """Dispatch Stage 1, Stage 2, or both in sequence from the root entry point."""
+    """Dispatch one stage or all three in order from the root entry point."""
     stage = config["pipeline"]["stage"]
-    result = {"stage1": None, "stage2": None, "errors": []}
+    result = {"stage1": None, "stage2": None, "stage3": None, "errors": []}
     if stage in ("all", "1"):
         result["stage1"] = run_pipeline(config)
         result["errors"].extend(result["stage1"]["errors"])
@@ -202,4 +265,11 @@ def run_stages(config):
                                             for item in result["stage1"]["processed"]]
         result["stage2"] = run_stage_two(config, paths)
         result["errors"].extend(result["stage2"]["errors"])
+        if result["errors"] and not config["continue_on_error"]:
+            return result
+    if stage in ("all", "3"):
+        paths = None if stage == "3" else [Path(item["output_dir"]) / "pa_heights_cme.csv"
+                                            for item in result["stage2"]["processed"]]
+        result["stage3"] = run_stage_three(config, paths)
+        result["errors"].extend(result["stage3"]["errors"])
     return result

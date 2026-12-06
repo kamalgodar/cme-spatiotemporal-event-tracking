@@ -1,9 +1,9 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
-input_dir: sample_data
-output_dir: outputs_of_data9
+input_dir: data_within_fov
+output_dir: outputs_of_data7
 
 pipeline:
-  stage: all                   # all: Stage 1 then Stage 2; 1: masks only; 2: saved polygons only
+  stage: all                   # all: 1 -> 2 -> 3; or run a single stage: 1, 2, 3
 
 stage2:
   pa_step_degrees: 1.0          # Uniform PA grid [0, 360); north=0, east/left=90
@@ -12,6 +12,11 @@ stage2:
   save_plots: true
   plot_ray_stride: 5           # Display every fifth intersecting ray; compute every sampled PA
   plot_dpi: 300
+
+stage3:
+  height_unit: pixels          # pixels or solar_radii (requires calibrated Stage-2 CSVs)
+  save_plots: true             # All sampled PAs and exact multiples of 5 degrees
+  plot_dpi: 180                # Aggregates are written directly inside output_dir
 
 discovery:
   # Search recursively; case names, radius values and spacecraft are unrestricted.

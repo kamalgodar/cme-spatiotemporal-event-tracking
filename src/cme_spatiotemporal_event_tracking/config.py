@@ -8,10 +8,12 @@ import yaml
 from .apex import APEX_DEFAULTS, validate_apex_settings
 from .leading_edge import LEADING_EDGE_DEFAULTS, validate_leading_edge_settings
 from .position_angle import STAGE2_DEFAULTS, validate_stage2_settings
+from .height_time import STAGE3_DEFAULTS, validate_stage3_settings
 
 DEFAULTS = {
     "pipeline": {"stage": "all"},
     "stage2": STAGE2_DEFAULTS,
+    "stage3": STAGE3_DEFAULTS,
     "input_dir": "sample_data",
     "output_dir": "outputs",
     "discovery": {
@@ -50,10 +52,11 @@ def load_config(path, stage=None):
         supplied = yaml.safe_load(stream)
     config = merge_settings(DEFAULTS, {} if supplied is None else supplied)
     selected_stage = config["pipeline"]["stage"] if stage is None else stage
-    if type(selected_stage) not in (str, int) or str(selected_stage) not in ("all", "1", "2"):
-        raise ValueError("pipeline.stage must be all, 1 or 2")
+    if type(selected_stage) not in (str, int) or str(selected_stage) not in ("all", "1", "2", "3"):
+        raise ValueError("pipeline.stage must be all, 1, 2 or 3")
     config["pipeline"]["stage"] = str(selected_stage)
     validate_stage2_settings(config["stage2"])
+    validate_stage3_settings(config["stage3"])
     for key in ("input_dir", "output_dir"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"{key} must be a nonempty path string")
