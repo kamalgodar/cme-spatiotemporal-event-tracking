@@ -11,6 +11,8 @@ from .mask_io import discover_masks, read_mask
 from .helpers.pa_processing import process_polygon_file
 from .helpers.height_time_io import discover_height_tables, read_height_observation, spacecraft_output_folders
 from .helpers.height_time_processing import write_spacecraft_profiles
+from .helpers.velocity_io import MATRIX_NAME, discover_velocity_matrices
+from .helpers.velocity_processing import process_velocity_matrix
 from .height_time import assemble_profiles
 from .spatial_features import extract_spatial_features
 
@@ -263,10 +265,36 @@ def run_stage_three(config, csv_paths=None):
     return summary
 
 
+def run_stage_four(config, matrix_paths=None):
+    """Compute independent spacecraft PA velocities from persisted Stage 3."""
+    root = config["output_dir"]
+    if not root.is_dir():
+        raise ValueError(f"Stage-3 output directory does not exist: {root}")
+    paths = discover_velocity_matrices(root) if matrix_paths is None else sorted(map(Path, matrix_paths))
+    summary = {"stage": 4, "settings": config["stage4"], "discovered_matrix_count": len(paths),
+               "processed": [], "errors": [], "outputs": []}
+    for path in paths:
+        try:
+            result = process_velocity_matrix(path, config)
+            summary["processed"].append(result)
+            summary["outputs"].extend(result["outputs"])
+            print(f"Stage 4 {result['spacecraft']}: {result['valid_pa_count']} valid PA fits -> {path.parent}")
+        except Exception as error:
+            summary["errors"].append({"source": str(path), "error": f"{type(error).__name__}: {error}"})
+            print(f"Stage 4 ERROR {path}: {error}")
+            if not config["continue_on_error"]:
+                break
+    if not paths:
+        summary["errors"].append({"source": None, "error": f"No Stage-3 {MATRIX_NAME} files found"})
+    summary["unprocessed_count"] = len(paths) - len(summary["processed"]) - sum(item["source"] is not None for item in summary["errors"])
+    write_json(root / "stage4_run_summary.json", summary)
+    return summary
+
+
 def run_stages(config):
-    """Dispatch one stage or all three in order from the root entry point."""
+    """Dispatch one stage or all four in order from the root entry point."""
     stage = config["pipeline"]["stage"]
-    result = {"stage1": None, "stage2": None, "stage3": None, "errors": []}
+    result = {"stage1": None, "stage2": None, "stage3": None, "stage4": None, "errors": []}
     if stage in ("all", "1"):
         result["stage1"] = run_pipeline(config)
         result["errors"].extend(result["stage1"]["errors"])
@@ -284,4 +312,11 @@ def run_stages(config):
                                             for item in result["stage2"]["processed"]]
         result["stage3"] = run_stage_three(config, paths)
         result["errors"].extend(result["stage3"]["errors"])
+        if result["errors"] and not config["continue_on_error"]:
+            return result
+    if stage in ("all", "4"):
+        paths = None if stage == "4" else [config["output_dir"] / name
+                    for name in result["stage3"]["outputs"] if Path(name).name == MATRIX_NAME]
+        result["stage4"] = run_stage_four(config, paths)
+        result["errors"].extend(result["stage4"]["errors"])
     return result

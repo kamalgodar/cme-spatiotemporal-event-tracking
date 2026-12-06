@@ -1,9 +1,9 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
-input_dir: data_within_fov
-output_dir: outputs_of_data7
+input_dir: data_spacecraft_wise
+output_dir: outputs_of_data_test3
 
 pipeline:
-  stage: all                   # all: 1 -> 2 -> 3; or run a single stage: 1, 2, 3
+  stage: all                   # all: 1 -> 2 -> 3 -> 4; or run a single stage: 1, 2, 3, 4
 
 stage2:
   pa_step_degrees: 1.0          # Uniform PA grid [0, 360); north=0, east/left=90
@@ -16,7 +16,15 @@ stage2:
 stage3:
   height_unit: pixels          # pixels or solar_radii (requires calibrated Stage-2 CSVs)
   save_plots: true             # All sampled PAs and exact multiples of 5 degrees
-  plot_dpi: 180                # Aggregates are written directly inside output_dir
+  plot_dpi: 180                # Separate aggregates in output_dir/<spacecraft>/
+
+stage4:
+  min_samples: 3              # Minimum eligible timestamps for a PA's linear fit
+  exclude_fov_limited: true   # Read flags from companion height_time_all_pas.csv
+  central_pa_degrees: null    # null: circular midpoint of valid PA span; otherwise explicit target
+  kilometers_per_height_unit: null # null: pixels/minute or solar_radii/minute; calibrated scale -> km/s
+  save_plots: true
+  plot_dpi: 180
 
 discovery:
   # Search recursively; case names, radius values and spacecraft are unrestricted.

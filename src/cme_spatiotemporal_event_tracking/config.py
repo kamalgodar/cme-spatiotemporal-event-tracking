@@ -9,11 +9,13 @@ from .apex import APEX_DEFAULTS, validate_apex_settings
 from .leading_edge import LEADING_EDGE_DEFAULTS, validate_leading_edge_settings
 from .position_angle import STAGE2_DEFAULTS, validate_stage2_settings
 from .height_time import STAGE3_DEFAULTS, validate_stage3_settings
+from .velocity import STAGE4_DEFAULTS, validate_stage4_settings
 
 DEFAULTS = {
     "pipeline": {"stage": "all"},
     "stage2": STAGE2_DEFAULTS,
     "stage3": STAGE3_DEFAULTS,
+    "stage4": STAGE4_DEFAULTS,
     "input_dir": "sample_data",
     "output_dir": "outputs",
     "discovery": {
@@ -52,20 +54,21 @@ def load_config(path, stage=None):
         supplied = yaml.safe_load(stream)
     config = merge_settings(DEFAULTS, {} if supplied is None else supplied)
     selected_stage = config["pipeline"]["stage"] if stage is None else stage
-    if type(selected_stage) not in (str, int) or str(selected_stage) not in ("all", "1", "2", "3"):
-        raise ValueError("pipeline.stage must be all, 1, 2 or 3")
+    if type(selected_stage) not in (str, int) or str(selected_stage) not in ("all", "1", "2", "3", "4"):
+        raise ValueError("pipeline.stage must be all, 1, 2, 3 or 4")
     config["pipeline"]["stage"] = str(selected_stage)
     validate_stage2_settings(config["stage2"])
     validate_stage3_settings(config["stage3"])
+    validate_stage4_settings(config["stage4"])
     for key in ("input_dir", "output_dir"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"{key} must be a nonempty path string")
         config[key] = (path.parent / config[key]).resolve()
-    if config["pipeline"]["stage"] != "2" and not config["input_dir"].is_dir():
+    if config["pipeline"]["stage"] not in ("2", "4") and not config["input_dir"].is_dir():
         raise ValueError(f"Input directory does not exist: {config['input_dir']}")
     # An output ancestor could overwrite input paths. An output subdirectory is
     # allowed, but discovery explicitly excludes it on every run.
-    if config["pipeline"]["stage"] != "2" and config["input_dir"].is_relative_to(config["output_dir"]):
+    if config["pipeline"]["stage"] not in ("2", "4") and config["input_dir"].is_relative_to(config["output_dir"]):
         raise ValueError("output_dir must not equal or contain input_dir")
     for key, values in config["discovery"].items():
         if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
