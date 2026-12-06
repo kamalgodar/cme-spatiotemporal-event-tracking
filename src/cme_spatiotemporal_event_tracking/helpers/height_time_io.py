@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..height_time import height_column, parse_observation_time
+from ..height_time import height_column, height_time_matrix, parse_observation_time
 
 
 def discover_height_tables(output_dir):
@@ -113,12 +113,48 @@ def read_height_observation(csv_path, config):
     return observation, table
 
 
-def write_height_time_tables(output_dir, observations, all_pas, five_degree_pas):
-    """Write long-format measurements and an inventory retaining empty masks."""
+def spacecraft_output_folders(observations):
+    """Map spacecraft identities to safe output folders, preserving input names.
+
+    For input_dir/stereoa/<observation>/..., STEREO-A metadata matches stereoa
+    after ignoring punctuation/case. Older flat datasets get a folder derived
+    from the metadata name. Validate every destination before writing outputs so
+    ambiguous names or mislabeled spacecraft folders cannot mix measurements.
+    """
+    def normalized(name):
+        return "".join(character for character in name.casefold() if character.isalnum())
+
+    identities = observations["spacecraft"].unique()
+    known_names = {normalized(name) for name in identities}
+    folders = {}
+    for spacecraft, group in observations.groupby("spacecraft", sort=True):
+        key = normalized(spacecraft)
+        if not key:
+            raise ValueError(f"Spacecraft name has no usable folder characters: {spacecraft!r}")
+        candidates = set()
+        for relative in group["relative_source"]:
+            prefix = Path(relative).parts[0]
+            prefix_key = normalized(prefix)
+            if prefix_key in known_names and prefix_key != key:
+                raise ValueError(f"Input spacecraft folder {prefix!r} disagrees with metadata {spacecraft!r}")
+            if prefix_key == key:
+                candidates.add(prefix)
+        if len(candidates) > 1:
+            raise ValueError(f"Multiple input folder names for {spacecraft}: {sorted(candidates)}")
+        folders[spacecraft] = next(iter(candidates), key)
+    if len({folder.casefold() for folder in folders.values()}) != len(folders):
+        raise ValueError("Different spacecraft identities map to the same output folder")
+    return folders
+
+
+def write_height_time_tables(output_dir, observations, all_pas, five_degree_pas, settings):
+    """Write one spacecraft's long tables, inventory and time-by-PA matrices."""
     names = []
     for name, table in [("height_time_observations.csv", observations),
                         ("height_time_all_pas.csv", all_pas),
-                        ("height_time_5deg_pas.csv", five_degree_pas)]:
+                        ("height_time_5deg_pas.csv", five_degree_pas),
+                        ("height_time_matrix_all_pas.csv", height_time_matrix(all_pas, observations, settings)),
+                        ("height_time_matrix_5deg_pas.csv", height_time_matrix(five_degree_pas, observations, settings))]:
         saved = table.copy()
         saved["observation_time_utc"] = saved["observation_time_utc"].dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         saved.to_csv(output_dir / name, index=False, na_rep="")

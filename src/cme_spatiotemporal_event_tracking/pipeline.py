@@ -9,7 +9,8 @@ from PIL import Image, ImageDraw
 from .geometry import clean_mask, threshold_mask
 from .mask_io import discover_masks, read_mask
 from .helpers.pa_processing import process_polygon_file
-from .helpers.height_time_io import discover_height_tables, read_height_observation, write_height_time_tables
+from .helpers.height_time_io import discover_height_tables, read_height_observation, spacecraft_output_folders
+from .helpers.height_time_processing import write_spacecraft_profiles
 from .height_time import assemble_profiles
 from .spatial_features import extract_spatial_features
 
@@ -207,7 +208,7 @@ def run_stage_three(config, csv_paths=None):
         paths, discovery_source = sorted(map(Path, csv_paths)), "current_stage2_successes"
     summary = {"stage": 3, "input_dir": str(config["input_dir"]), "output_dir": str(root),
                "settings": config["stage3"], "discovered_csv_count": len(paths), "discovery_source": discovery_source,
-               "processed": [], "errors": [], "outputs": []}
+               "processed": [], "errors": [], "outputs": [], "spacecraft_results": []}
     observations, tables, seen = [], [], set()
     for path in paths:
         try:
@@ -233,13 +234,24 @@ def run_stage_three(config, csv_paths=None):
             summary["all_pa_sample_count"] = len(all_pas)
             summary["five_degree_sample_count"] = len(five_pas)
             summary["fov_limited_sample_count"] = int(all_pas["endpoint_on_fov_boundary"].sum())
-            summary["outputs"] = write_height_time_tables(root, inventory, all_pas, five_pas)
-            if config["stage3"]["save_plots"]:
-                from .helpers.height_time_plotting import plot_height_time
-                for name, table, five in [("height_time_all_pas.png", all_pas, False),
-                                          ("height_time_5deg_pas.png", five_pas, True)]:
-                    plot_height_time(table, inventory, root / name, config["stage3"], five_degrees=five)
-                    summary["outputs"].append(name)
+            folders = spacecraft_output_folders(inventory)
+            for spacecraft, folder in folders.items():
+                try:
+                    # Filtering all three tables together prevents another
+                    # spacecraft's samples or empty observations leaking in.
+                    result = write_spacecraft_profiles(
+                        root, folder, inventory.loc[inventory["spacecraft"] == spacecraft],
+                        all_pas.loc[all_pas["spacecraft"] == spacecraft],
+                        five_pas.loc[five_pas["spacecraft"] == spacecraft], config["stage3"])
+                    summary["spacecraft_results"].append(result)
+                    summary["outputs"].extend(result["outputs"])
+                    print(f"Stage 3 {spacecraft}: {result['observation_count']} observations -> {root / folder}")
+                except Exception as error:
+                    summary["errors"].append({"source": None, "spacecraft": spacecraft,
+                                              "error": f"{type(error).__name__}: {error}"})
+                    print(f"Stage 3 ERROR {spacecraft}: {error}")
+                    if not config["continue_on_error"]:
+                        break
         except Exception as error:
             summary["errors"].append({"source": None, "error": f"{type(error).__name__}: {error}"})
             print(f"Stage 3 ERROR: {error}")

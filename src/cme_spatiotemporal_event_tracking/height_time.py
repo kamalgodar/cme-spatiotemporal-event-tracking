@@ -83,3 +83,23 @@ def profile_grid(table, observations, series_id, column):
     selected = table.loc[table["series_id"] == series_id].copy()
     selected.loc[selected["endpoint_on_fov_boundary"], column] = np.nan
     return selected.pivot(index="observation_time_utc", columns="pa_deg", values=column).reindex(timeline)
+
+
+def height_time_matrix(table, observations, settings):
+    """Pivot saved heights into time rows and numerically ordered PA columns.
+
+    Use source_csv as the row key: two instruments/events can have observations
+    at the same UTC time without their measurements being merged. Reindexing
+    preserves empty observations as blank rows. Unlike the plotting grid, this
+    export retains FOV-limited visible radii; flags remain in the long-format CSV.
+    """
+    context = observations.sort_values(["observation_time_utc", "series_id"])
+    values = table.pivot(index="source_csv", columns="pa_deg", values=height_column(settings))
+    values = values.reindex(index=context["source_csv"], columns=sorted(values.columns))
+    # Eight decimal places match the input PA normalization without collapsing
+    # nearby, non-integer angles into identical column labels.
+    values.columns = [f"PA {pa:.8f}".rstrip("0").rstrip(".") + "°" for pa in values.columns]
+    result = context[["observation_time_utc", "spacecraft", "instrument", "event_id",
+                      "elapsed_minutes"]].reset_index(drop=True).copy()
+    result["height_unit"] = settings["height_unit"]
+    return pd.concat([result, values.reset_index(drop=True)], axis=1)
