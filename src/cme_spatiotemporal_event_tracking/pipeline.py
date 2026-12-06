@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from .geometry import clean_mask, threshold_mask
 from .mask_io import discover_masks, read_mask
+from .helpers.pa_processing import process_polygon_file
 from .spatial_features import extract_spatial_features
 
 
@@ -130,7 +131,7 @@ def process_mask(path, config):
 
 
 def run_pipeline(config):
-    """Run every discovered mask and keep a summary of successes, skips and errors."""
+    """Stage 1: process masks and keep a summary of successes, skips and errors."""
     paths, skipped = discover_masks(config)
     summary = {"input_dir": str(config["input_dir"]), "output_dir": str(config["output_dir"]),
                "discovered_mask_count": len(paths), "processed": [], "skipped_duplicates": skipped,
@@ -156,3 +157,49 @@ def run_pipeline(config):
     print(f"\nCompleted: {len(summary['processed'])}; errors: {len(summary['errors'])}. "
           f"Summary: {config['output_dir'] / 'run_summary.json'}")
     return summary
+
+
+def run_stage_two(config, polygon_paths=None):
+    """Read saved polygons recursively, or only Stage-1 successes from this run.
+
+    Explicit paths prevent an all-stages run from accidentally using stale
+    polygons for a mask that failed in Stage 1. A standalone Stage 2 intentionally
+    processes all polygons.json files already under output_dir.
+    """
+    root = config["output_dir"]
+    if not root.is_dir():
+        raise ValueError(f"Stage-1 output directory does not exist: {root}")
+    paths = sorted(root.rglob("polygons.json")) if polygon_paths is None else sorted(map(Path, polygon_paths))
+    summary = {"stage": 2, "output_dir": str(root), "settings": config["stage2"],
+               "discovered_polygon_file_count": len(paths), "processed": [], "errors": []}
+    for path in paths:
+        try:
+            summary["processed"].append(process_polygon_file(path, config))
+        except Exception as error:
+            summary["errors"].append({"source": str(path), "error": f"{type(error).__name__}: {error}"})
+            print(f"Stage 2 ERROR {path}: {error}")
+            if not config["continue_on_error"]:
+                break
+    if not paths:
+        summary["errors"].append({"source": None, "error": "No Stage-1 polygons.json files found"})
+    summary["unprocessed_count"] = len(paths) - len(summary["processed"]) - sum(e["source"] is not None for e in summary["errors"])
+    write_json(root / "stage2_run_summary.json", summary)
+    print(f"Stage 2 completed: {len(summary['processed'])}; errors: {len(summary['errors'])}. "
+          f"Summary: {root / 'stage2_run_summary.json'}")
+    return summary
+
+def run_stages(config):
+    """Dispatch Stage 1, Stage 2, or both in sequence from the root entry point."""
+    stage = config["pipeline"]["stage"]
+    result = {"stage1": None, "stage2": None, "errors": []}
+    if stage in ("all", "1"):
+        result["stage1"] = run_pipeline(config)
+        result["errors"].extend(result["stage1"]["errors"])
+        if result["errors"] and not config["continue_on_error"]:
+            return result
+    if stage in ("all", "2"):
+        paths = None if stage == "2" else [Path(item["output_dir"]) / "polygons.json"
+                                            for item in result["stage1"]["processed"]]
+        result["stage2"] = run_stage_two(config, paths)
+        result["errors"].extend(result["stage2"]["errors"])
+    return result

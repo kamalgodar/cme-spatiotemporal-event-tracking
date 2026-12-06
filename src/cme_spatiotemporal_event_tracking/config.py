@@ -7,8 +7,11 @@ import yaml
 
 from .apex import APEX_DEFAULTS, validate_apex_settings
 from .leading_edge import LEADING_EDGE_DEFAULTS, validate_leading_edge_settings
+from .position_angle import STAGE2_DEFAULTS, validate_stage2_settings
 
 DEFAULTS = {
+    "pipeline": {"stage": "all"},
+    "stage2": STAGE2_DEFAULTS,
     "input_dir": "sample_data",
     "output_dir": "outputs",
     "discovery": {
@@ -40,21 +43,26 @@ def merge_settings(defaults, supplied, prefix=""):
     return result
 
 
-def load_config(path):
+def load_config(path, stage=None):
     """Return ordinary dictionaries with validated values and absolute paths."""
     path = Path(path).resolve()
     with path.open(encoding="utf-8") as stream:
         supplied = yaml.safe_load(stream)
     config = merge_settings(DEFAULTS, {} if supplied is None else supplied)
+    selected_stage = config["pipeline"]["stage"] if stage is None else stage
+    if type(selected_stage) not in (str, int) or str(selected_stage) not in ("all", "1", "2"):
+        raise ValueError("pipeline.stage must be all, 1 or 2")
+    config["pipeline"]["stage"] = str(selected_stage)
+    validate_stage2_settings(config["stage2"])
     for key in ("input_dir", "output_dir"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"{key} must be a nonempty path string")
         config[key] = (path.parent / config[key]).resolve()
-    if not config["input_dir"].is_dir():
+    if config["pipeline"]["stage"] != "2" and not config["input_dir"].is_dir():
         raise ValueError(f"Input directory does not exist: {config['input_dir']}")
     # An output ancestor could overwrite input paths. An output subdirectory is
     # allowed, but discovery explicitly excludes it on every run.
-    if config["input_dir"].is_relative_to(config["output_dir"]):
+    if config["pipeline"]["stage"] != "2" and config["input_dir"].is_relative_to(config["output_dir"]):
         raise ValueError("output_dir must not equal or contain input_dir")
     for key, values in config["discovery"].items():
         if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):

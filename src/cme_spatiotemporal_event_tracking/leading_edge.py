@@ -14,6 +14,7 @@ from shapely.geometry import LineString, Point, shape
 
 from .apex import APEX_DEFAULTS, assess_fov_contact, validate_apex_settings
 from .geometry import polygon_parts
+from .helpers.radial_geometry import TOLERANCE, radial_front_distance
 
 
 LEADING_EDGE_DEFAULTS = {
@@ -23,7 +24,6 @@ LEADING_EDGE_DEFAULTS = {
     "join_tolerance_pixels": 1.0,
     "max_point_gap_pixels": None,
 }
-TOLERANCE = 1e-8  # Numerical geometry tolerance in pixel units, not smoothing.
 
 
 def validate_leading_edge_settings(settings):
@@ -42,38 +42,6 @@ def validate_leading_edge_settings(settings):
     gap = settings["max_point_gap_pixels"]
     if gap is not None and (type(gap) not in (int, float) or not math.isfinite(gap) or gap <= 0):
         raise ValueError("features.leading_edge.max_point_gap_pixels must be null or finite and positive")
-
-
-def cross_2d(a, b):
-    """2D cross product, with NumPy broadcasting over collections of segments."""
-    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
-
-
-def radial_front_distance(center, direction, starts, ends):
-    """Solve S + r*d = A + u*(B-A) for every exterior segment, then maximize r.
-
-    r >= 0 restricts the infinite line to a forward ray; 0 <= u <= 1 restricts
-    intersections to the polygon edges. Parallel collinear edges are handled
-    separately by considering their farthest forward endpoint. Rays tangent
-    to a vertex are allowed. A contact only at the Sun (r=0) is not a front.
-    """
-    edges = ends - starts
-    offsets = starts - center
-    denominator = cross_2d(direction, edges)
-    # Scale the parallel test by edge length: the cross product has length units.
-    parallel = np.abs(denominator) <= 1e-12 * np.maximum(1.0, np.linalg.norm(edges, axis=1))
-    nonparallel = ~parallel
-    distances = np.full(len(starts), -np.inf)
-    r = cross_2d(offsets[nonparallel], edges[nonparallel]) / denominator[nonparallel]
-    u = cross_2d(offsets[nonparallel], direction) / denominator[nonparallel]
-    accepted = (r >= -TOLERANCE) & (u >= -1e-10) & (u <= 1 + 1e-10)
-    distances[np.flatnonzero(nonparallel)[accepted]] = r[accepted]
-    collinear = parallel & (np.abs(cross_2d(offsets, direction)) <= TOLERANCE)
-    if collinear.any():
-        distances[collinear] = np.maximum(offsets[collinear] @ direction,
-                                          (ends[collinear] - center) @ direction)
-    maximum = float(distances.max())
-    return maximum if maximum > TOLERANCE else None
 
 
 def connect_front_samples(angles, radii, center, polygons, max_gap, join_tolerance):
