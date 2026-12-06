@@ -1,6 +1,6 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
 input_dir: data_spacecraft_wise
-output_dir: outputs_of_data_test3
+output_dir: outputs_of_data_test4
 
 pipeline:
   stage: all                   # all: 1 -> 2 -> 3 -> 4; or run a single stage: 1, 2, 3, 4
@@ -25,6 +25,12 @@ stage4:
   kilometers_per_height_unit: null # null: pixels/minute or solar_radii/minute; calibrated scale -> km/s
   save_plots: true
   plot_dpi: 180
+
+animations:
+  formats: [gif]              # Optional: [gif, mp4]; MP4 requires ffmpeg on PATH
+  fps: 2                     # Presentation speed, independent of observation cadence
+  dpi: 100
+  figure_size_inches: [7, 7]  # Fixed full-image view, separately for each spacecraft
 
 discovery:
   # Search recursively; case names, radius values and spacecraft are unrestricted.

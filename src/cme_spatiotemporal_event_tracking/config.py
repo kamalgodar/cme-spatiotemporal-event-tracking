@@ -10,12 +10,14 @@ from .leading_edge import LEADING_EDGE_DEFAULTS, validate_leading_edge_settings
 from .position_angle import STAGE2_DEFAULTS, validate_stage2_settings
 from .height_time import STAGE3_DEFAULTS, validate_stage3_settings
 from .velocity import STAGE4_DEFAULTS, validate_stage4_settings
+from .animations import ANIMATION_DEFAULTS, validate_animation_settings
 
 DEFAULTS = {
     "pipeline": {"stage": "all"},
     "stage2": STAGE2_DEFAULTS,
     "stage3": STAGE3_DEFAULTS,
     "stage4": STAGE4_DEFAULTS,
+    "animations": ANIMATION_DEFAULTS,
     "input_dir": "sample_data",
     "output_dir": "outputs",
     "discovery": {
@@ -60,6 +62,7 @@ def load_config(path, stage=None):
     validate_stage2_settings(config["stage2"])
     validate_stage3_settings(config["stage3"])
     validate_stage4_settings(config["stage4"])
+    validate_animation_settings(config["animations"])
     for key in ("input_dir", "output_dir"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"{key} must be a nonempty path string")

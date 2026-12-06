@@ -48,12 +48,24 @@ def resolve_mask_metadata(csv_path, input_dir, output_dir):
     if not source.is_relative_to(input_dir.resolve()):
         raise ValueError("Saved relative_source must stay inside input_dir")
     matches = []
-    for path in sorted(source.parent.glob("metadata*.json")):
+    candidates = set(source.parent.glob("metadata*.json"))
+    # Some exports keep one generic metadata.json at the observation root,
+    # immediately above masked_image/, instead of a spacecraft-specific sidecar.
+    parent_metadata = source.parent.parent / "metadata.json"
+    if parent_metadata.is_file() and parent_metadata.is_relative_to(input_dir):
+        candidates.add(parent_metadata)
+    for path in sorted(candidates):
         data = json.loads(path.read_text(encoding="utf-8"))
         identity = data.get("identification", data)
         mask_path = identity.get("mask_path")
         if mask_path:
             matches_mask = Path(mask_path).stem == source.stem
+        elif path.name == "metadata.json":
+            # An unnamed sidecar is unambiguous only with one logical image stem
+            # in this mask directory. Multiple PNG/NPY representations count once.
+            extensions = {".npy", ".png", ".tif", ".tiff", ".bmp", ".jpg", ".jpeg", ".gif", ".webp"}
+            stems = {p.stem for p in source.parent.iterdir() if p.is_file() and p.suffix.lower() in extensions}
+            matches_mask = stems == {source.stem}
         else:
             suffix = path.stem.removeprefix("metadata_")
             matches_mask = source.stem in (suffix, f"cme_mask_{suffix}", f"mask_{suffix}")
@@ -62,7 +74,7 @@ def resolve_mask_metadata(csv_path, input_dir, output_dir):
     if len(matches) != 1:
         raise ValueError(f"Expected one matching metadata*.json for {relative}; found {len(matches)} in {source.parent}")
     path, identity = matches[0]
-    stamp = parse_observation_time(identity.get("observation_time_utc"))
+    stamp = parse_observation_time(identity.get("observation_time_utc", identity.get("observation_time")))
     spacecraft = identity.get("spacecraft")
     if not isinstance(spacecraft, str) or not spacecraft.strip():
         raise ValueError(f"Metadata must identify spacecraft: {path}")
