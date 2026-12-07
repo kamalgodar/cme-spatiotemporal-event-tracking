@@ -21,12 +21,38 @@ difference or FITS processing was performed. Unavailable fields remain null.
 """
 
 import argparse
+import yaml
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+def load_config(config_path):
+    """Load configuration and resolve directory paths."""
+
+    config_path = Path(config_path).resolve()
+
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            f"Configuration file not found: {config_path}"
+        )
+
+    with config_path.open("r", encoding="utf-8") as file:
+        config = yaml.safe_load(file)
+
+    if not isinstance(config, dict) or "input_dir" not in config:
+        raise ValueError("Missing 'input_dir' in config.yaml")
+
+    input_dir = (config_path.parent / config["input_dir"]).resolve()
+
+    if not input_dir.is_dir():
+        raise FileNotFoundError(
+            f"Input directory not found: {input_dir}"
+        )
+
+    return input_dir
 
 
 def build_metadata(folder, spacecraft, index, timestamp, longitude):
@@ -97,45 +123,157 @@ def build_metadata(folder, spacecraft, index, timestamp, longitude):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--data-dir', type=Path, default=Path(__file__).resolve().parents[1] / 'data')
-    parser.add_argument('--start-time', default='2024-05-01T00:00:00Z')
-    parser.add_argument('--cadence-minutes', type=int, default=15)
-    parser.add_argument('--stereob-longitude-deg', type=float, default=-70.0)
+
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "config.yaml"
+    )
+
+    parser.add_argument(
+        "--start-time",
+        default="2024-05-01T00:00:00Z"
+    )
+
+    parser.add_argument(
+        "--cadence-minutes",
+        type=int,
+        default=15
+    )
+
+    parser.add_argument(
+        "--stereob-longitude-deg",
+        type=float,
+        default=-70.0
+    )
+
     args = parser.parse_args()
-    start = datetime.fromisoformat(args.start_time.replace('Z', '+00:00'))
+
+    # Load input directory from config.yaml
+    input_dir = load_config(args.config)
+
+    print(f"Input directory: {input_dir}")
+
+    # Prepare observation timestamps
+    start = datetime.fromisoformat(
+        args.start_time.replace("Z", "+00:00")
+    )
+
     if start.utcoffset() is None:
-        parser.error('--start-time must include a timezone')
+        parser.error("--start-time must include a timezone")
+
     start = start.astimezone(timezone.utc)
+
     if args.cadence_minutes <= 0:
-        parser.error('--cadence-minutes must be positive')
+        parser.error("--cadence-minutes must be positive")
+
     if not -180 <= args.stereob_longitude_deg <= 180:
-        parser.error('--stereob-longitude-deg must be between -180 and 180')
+        parser.error(
+            "--stereob-longitude-deg must be between -180 and 180"
+        )
+
+    # Load observation folders
     observations = []
-    for folder in args.data_dir.iterdir():
-        if folder.is_dir():
-            params = json.loads((folder / 'cme_cone_params.json').read_text())
-            observations.append((params['radial_distance_rsun'], folder, params))
+
+    for folder in input_dir.iterdir():
+
+        if not folder.is_dir():
+            continue
+
+        params_path = folder / "cme_cone_params.json"
+
+        if not params_path.is_file():
+            continue
+
+        params = json.loads(
+            params_path.read_text(encoding="utf-8")
+        )
+
+        observations.append(
+            (params["radial_distance_rsun"], folder, params)
+        )
+
     if not observations:
-        parser.error('No observation folders found')
-    # Do not silently interleave different CME sequences on a single timeline.
-    events = {(p['lat_deg'], p['lon_deg'], p['angular_width_deg']) for _, _, p in observations}
+        parser.error(
+            f"No observation folders found in {input_dir}"
+        )
+
+    # Validate the CME sequence
+    events = {
+        (
+            p["lat_deg"],
+            p["lon_deg"],
+            p["angular_width_deg"]
+        )
+        for _, _, p in observations
+    }
+
     radii = [r for r, _, _ in observations]
+
     if len(events) != 1 or len(set(radii)) != len(radii):
-        parser.error('Expected one CME sequence with distinct radial distances')
+        parser.error(
+            "Expected one CME sequence with distinct radial distances"
+        )
+
+    # Sort observations by radial distance
+    observations.sort(key=lambda item: item[0])
+
     pending = []
-    for index, (_, folder, _) in enumerate(sorted(observations), start=1):
-        time = start + timedelta(minutes=(index - 1) * args.cadence_minutes)
-        timestamp = time.isoformat().replace('+00:00', 'Z')
-        for spacecraft, longitude in [('stereoa', 70.0), ('stereob', args.stereob_longitude_deg)]:
-            metadata = build_metadata(folder, spacecraft, index, timestamp, longitude)
-            target = folder / 'masked_image' / f'metadata_{spacecraft}.json'
-            pending.append((target, json.dumps(metadata, indent=4, allow_nan=False) + '\n'))
-    # Validate every input before writing any output. Re-running is deterministic.
+
+    # Generate metadata for each observation
+    for index, (_, folder, _) in enumerate(
+        observations, start=1
+    ):
+
+        time = start + timedelta(
+            minutes=(index - 1) * args.cadence_minutes
+        )
+
+        timestamp = time.isoformat().replace("+00:00", "Z")
+
+        spacecraft_config = [
+            ("stereoa", 70.0),
+            ("stereob", args.stereob_longitude_deg)
+        ]
+
+        for spacecraft, longitude in spacecraft_config:
+
+            metadata = build_metadata(
+                folder,
+                spacecraft,
+                index,
+                timestamp,
+                longitude
+            )
+
+            target = (
+                folder
+                / "masked_image"
+                / f"metadata_{spacecraft}.json"
+            )
+
+            contents = json.dumps(
+                metadata,
+                indent=4,
+                allow_nan=False
+            ) + "\n"
+
+            pending.append((target, contents))
+
+    # Write metadata after validating all observations
     for target, contents in pending:
-        target.write_text(contents, encoding='utf-8')
-    print(f'Wrote {len(pending)} metadata files across {len(observations)} observation folders.')
-    print(f'Timeline: {start.isoformat()} through {timestamp}; cadence {args.cadence_minutes} minutes.')
+        target.write_text(contents, encoding="utf-8")
+
+    print(
+        f"Wrote {len(pending)} metadata files "
+        f"across {len(observations)} observation folders."
+    )
+
+    print(
+        f"Timeline: {start.isoformat()} through {timestamp}; "
+        f"cadence {args.cadence_minutes} minutes."
+    )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
