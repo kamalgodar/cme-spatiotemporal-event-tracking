@@ -1,0 +1,70 @@
+{
+    "schema_version": "1.0",
+    "is_synthetic": true,
+    "identification": {
+        "mask_id": "mask_stereoa_000011",
+        "mask_path": "masked_image/cme_mask_stereoa.png",
+        "observation_id": "obs_stereoa_000011",
+        "spacecraft": "STEREO-A",
+        "instrument": "COR2",
+        "observation_time_utc": "2024-05-01T02:30:00Z",
+        "source_fits_path": null,
+        "data_level": null,
+        "data_product": "synthetic"
+    },
+    "mask_metadata": {
+        "mask_shape": [
+            256,
+            256
+        ],
+        "original_image_shape": [
+            256,
+            256
+        ],
+        "foreground_value": 255,
+        "background_value": 0,
+        "cme_detected": true
+    },
+    "running_difference": {
+        "applied": false,
+        "reference_observation_id": null,
+        "reference_fits_path": null,
+        "reference_time_utc": null,
+        "difference_interval_seconds": null,
+        "difference_method": null,
+        "contributing_observation_ids": [],
+        "preprocessing_config_id": null,
+        "difference_image_path": null
+    },
+    "imaging_geometry": {
+        "observer_longitude_deg": 70.0,
+        "observer_latitude_deg": 0.0,
+        "observer_distance_m": 55656000000.0,
+        "observer_coordinate_frame": "HGS",
+        "observer_position_time": "2024-05-01T02:30:00Z",
+        "observer_position_source": "synthetic_assumption",
+        "ephemeris_source": null,
+        "ephemeris_version": null,
+        "camera_roll_deg": 0.0,
+        "camera_fov_x_deg": 20.0,
+        "camera_fov_y_deg": 20.0,
+        "camera_sensor_shape": [
+            512,
+            512
+        ],
+        "solar_center_xy": [
+            127.5,
+            127.5
+        ],
+        "solar_radius_arcsec": null,
+        "occulter_geometry": {
+            "enabled": true,
+            "shape": "circle",
+            "radius_rsun": 1.4,
+            "center_xy": [
+                127.5,
+                127.5
+            ]
+        }
+    }
+}

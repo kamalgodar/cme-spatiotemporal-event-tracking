@@ -52,13 +52,19 @@ Update the project configuration file before running the scripts:
 
 The input and output paths are managed through the configuration file rather than command-line arguments.
 
-### 6. Run the main processing pipeline
+### 6. Generate synthetic metadata
+```bash
+python scripts/generate_synthetic_metadata.py
+```
+This generates the synthetic metadata in the same folder that is mentioned in the config file's input data directory.
+
+### 7. Run the main processing pipeline
 ```bash
 python main.py
 ```
 This runs the main CME processing workflow for spatial feature extraction, temporal analysis, and projected velocity estimation.
 
-### 7. Generate animations
+### 8. Generate animations
 After running the main pipeline, generate animations to visualize CME propagation and tracking over time:
 ```bash
 python generate_animations.py

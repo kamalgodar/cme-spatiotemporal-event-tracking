@@ -1,6 +1,6 @@
 # Relative paths are resolved against this YAML file, not your shell directory.
-input_dir: data_spacecraft_wise
-output_dir: outputs_of_data_test4
+input_dir: data_sample
+output_dir: output_sample
 
 pipeline:
   stage: all                   # all: 1 -> 2 -> 3 -> 4; or run a single stage: 1, 2, 3, 4
