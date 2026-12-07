@@ -54,6 +54,57 @@ def load_config(config_path):
 
     return input_dir
 
+def load_observations(spacecraft_dir):
+    """Load and sort observations by radial distance."""
+
+    if not spacecraft_dir.is_dir():
+        raise FileNotFoundError(
+            f"Spacecraft directory not found: {spacecraft_dir}"
+        )
+
+    observations = []
+
+    for folder in spacecraft_dir.iterdir():
+
+        if not folder.is_dir():
+            continue
+
+        params_path = folder / "cme_cone_params.json"
+
+        if not params_path.is_file():
+            continue
+
+        params = json.loads(
+            params_path.read_text(encoding="utf-8")
+        )
+
+        observations.append(
+            (params["radial_distance_rsun"], folder, params)
+        )
+
+    if not observations:
+        raise ValueError(
+            f"No observation folders found in {spacecraft_dir}"
+        )
+
+    events = {
+        (
+            p["lat_deg"],
+            p["lon_deg"],
+            p["angular_width_deg"]
+        )
+        for _, _, p in observations
+    }
+
+    radii = [r for r, _, _ in observations]
+
+    if len(events) != 1 or len(set(radii)) != len(radii):
+        raise ValueError(
+            f"Expected one CME sequence with distinct radial "
+            f"distances in {spacecraft_dir}"
+        )
+
+    return sorted(observations, key=lambda item: item[0])
 
 def build_metadata(folder, spacecraft, index, timestamp, longitude):
     mask_path = Path('masked_image') / f'cme_mask_{spacecraft}.png'
@@ -172,71 +223,71 @@ def main():
             "--stereob-longitude-deg must be between -180 and 180"
         )
 
-    # Load observation folders
-    observations = []
+    # Spacecraft configuration
+    spacecraft_config = {
+        "stereoa": 70.0,
+        "stereob": args.stereob_longitude_deg
+    }
 
-    for folder in input_dir.iterdir():
+    # Load observations independently for each spacecraft
+    spacecraft_observations = {}
 
-        if not folder.is_dir():
-            continue
+    for spacecraft in spacecraft_config:
 
-        params_path = folder / "cme_cone_params.json"
+        spacecraft_dir = input_dir / spacecraft
 
-        if not params_path.is_file():
-            continue
+        observations = load_observations(spacecraft_dir)
 
-        params = json.loads(
-            params_path.read_text(encoding="utf-8")
+        spacecraft_observations[spacecraft] = observations
+
+        print(
+            f"{spacecraft.upper()}: "
+            f"{len(observations)} observations found."
         )
 
-        observations.append(
-            (params["radial_distance_rsun"], folder, params)
-        )
-
-    if not observations:
-        parser.error(
-            f"No observation folders found in {input_dir}"
-        )
-
-    # Validate the CME sequence
-    events = {
+    # Validate matching CME parameters across spacecraft
+    params_a = [
         (
+            r,
             p["lat_deg"],
             p["lon_deg"],
             p["angular_width_deg"]
         )
-        for _, _, p in observations
-    }
+        for r, _, p in spacecraft_observations["stereoa"]
+    ]
 
-    radii = [r for r, _, _ in observations]
-
-    if len(events) != 1 or len(set(radii)) != len(radii):
-        parser.error(
-            "Expected one CME sequence with distinct radial distances"
+    params_b = [
+        (
+            r,
+            p["lat_deg"],
+            p["lon_deg"],
+            p["angular_width_deg"]
         )
+        for r, _, p in spacecraft_observations["stereob"]
+    ]
 
-    # Sort observations by radial distance
-    observations.sort(key=lambda item: item[0])
+    if params_a != params_b:
+        parser.error(
+            "STEREO-A and STEREO-B observations do not "
+            "contain matching CME parameters."
+        )
 
     pending = []
 
-    # Generate metadata for each observation
-    for index, (_, folder, _) in enumerate(
-        observations, start=1
-    ):
+    # Generate metadata for each spacecraft
+    for spacecraft, longitude in spacecraft_config.items():
 
-        time = start + timedelta(
-            minutes=(index - 1) * args.cadence_minutes
-        )
+        observations = spacecraft_observations[spacecraft]
 
-        timestamp = time.isoformat().replace("+00:00", "Z")
+        for index, (_, folder, _) in enumerate(
+            observations, start=1
+        ):
 
-        spacecraft_config = [
-            ("stereoa", 70.0),
-            ("stereob", args.stereob_longitude_deg)
-        ]
+            time = start + timedelta(
+                minutes=(index - 1) * args.cadence_minutes
+            )
 
-        for spacecraft, longitude in spacecraft_config:
+            timestamp = time.isoformat().replace("+00:00", "Z")
 
             metadata = build_metadata(
                 folder,
@@ -264,15 +315,20 @@ def main():
     for target, contents in pending:
         target.write_text(contents, encoding="utf-8")
 
-    print(
-        f"Wrote {len(pending)} metadata files "
-        f"across {len(observations)} observation folders."
+    num_observations = len(
+        spacecraft_observations["stereoa"]
     )
 
-    print(
-        f"Timeline: {start.isoformat()} through {timestamp}; "
-        f"cadence {args.cadence_minutes} minutes."
+    end_time = start + timedelta(
+        minutes=(num_observations - 1) * args.cadence_minutes
     )
+
+    print("\nMetadata generation completed.")
+    print(f"Total metadata files: {len(pending)}")
+    print(f"Observations per spacecraft: {num_observations}")
+    print(f"Start time: {start.isoformat()}")
+    print(f"End time: {end_time.isoformat()}")
+    print(f"Cadence: {args.cadence_minutes} minutes")
 
 
 if __name__ == "__main__":

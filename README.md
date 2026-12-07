@@ -56,6 +56,7 @@ The input and output paths are managed through the configuration file rather tha
 ```bash
 python scripts/generate_synthetic_metadata.py
 ```
+You can skip this step if your data_sample already has metadata.json file in it.
 This generates the synthetic metadata in the same folder that is mentioned in the config file's input data directory.
 
 ### 7. Run the main processing pipeline
